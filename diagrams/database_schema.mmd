@@ -1,55 +1,134 @@
 erDiagram
     household ||--o{ household_membership : "has members"
-    user_account ||--o{ household_membership : "holds one or more"
-    household ||--o{ shared_vault_password : "contains"
-    shared_vault_password ||--o{ user_vault_access : "is encrypted by user's public key"
-    user_account ||--o{ user_vault_access : "decrypts with priv key"
+    user ||--o{ household_membership : "holds"
+    household ||--o{ shared_account : "contains"
+    household ||--o{ household_join_request : "to join"
+    user ||--o{ household_join_request : "requests"
+    password_access_log }o--o{ session : "accessed by"
+    password_access_log }o--o{ shared_account : "accessed what"
+    session ||--|{ session_login_nonce : "requests to log in"
+    session ||--o| session_logged_in : "logs in successfully"
+    session_logged_in }o--|| user : "logs in as"
+    email }o--|| user : "recieves/on behalf of"
+    email ||--o| household_join_request : "delivers"
+    shared_account ||--o{ user_vault_access : "is encrypted by user's public key"
+    user ||--o{ user_vault_access : "decrypts with priv key"
+    user_by_email ||--|| user : "refers to"
+    user_by_username ||--|| user : "refers to"
 
-    household {
-        integer household_id PK
-        string household_name
-        timestamp created_at
-        timestamp updated_at
-        integer join_code
-    }
+    subgraph "Security & Logging"
+        password_access_log {
+            integer session_id PK,FK
+            integer item_id PK,FK
+            timestamp accessed_at PK
+        }
 
-    user_account {
-        integer user_id PK
-        string username UK
-        binary public_key
-        timestamp created_at
-        timestamp updated_at
-        binary password_salt
-        binary encrypted_private_key
-    }
-    %% User's secret key is generated from password
+        session {
+            integer session_id PK
+            boolean force_expired
+            timestamp expires_at
+            integer ip_address
+        }
 
-    household_membership {
-        integer user_id PK,FK
-        integer household_id PK,FK
-        string role
-        timestamp created_at
-        timestamp updated_at
-    }
+        %% This is for sessions that have not been logged in.
+        %% For each request, a nonce is sent to the client.
+        %% They then have a limited time to submit the username
+        %% and password for their account, and the nonce may only
+        %% be used once to prevent replaying that same request.
+        %% If the password is not correct, used will be set to true
+        %% and a new nonce will be created, hence the many-to-one
+        %% relation with sessions. All sessions begin when the first
+        %% nonce is generated, but may have several nonces.
+        session_login_nonce {
+            integer session_id FK
+            integer login_form_nonce PK
+            timestamp expires_at
+            boolean used
+        }
 
-    shared_vault_password {
-        integer item_id PK
-        integer group_id FK
-        string service_name
-        string service_username
-        timestamp created_at
-        timestamp updated_at
-    }
+        %% This would verify the session token, when hashed, matches
+        %% session_token_hash to authenticate additional requests
+        %% It also should be used to check that the IP sending the
+        %% request matches, and invalidate the session otherwise
+        %% by altering session[force_expired] to true.
+        %% This table also functions as a log of all successful logins.
+        session_logged_in {
+            integer session_id PK, FK
+            integer user_id FK
+            integer session_token_hash
+            timestamp logged_in_at
+        }
+    end
 
-    user_vault_access {
-        integer user_id PK,FK
-        integer item_id PK,FK
-        binary encrypted_service_password
-        timestamp created_at
-        timestamp updated_at
-    }
+    subgraph "Password Data"
+        shared_account {
+            integer item_id PK
+            integer household_id FK
+            text service_name
+            text service_username
+            timestamp created_at
+            timestamp updated_at
+        }
 
-    may_login_nonce {
-        integer nonce PK
-        timestamp expires_at
-    }
+        user_vault_access {
+            integer user_id PK,FK
+            integer item_id PK,FK
+            binary encrypted_service_password
+            timestamp created_at
+            timestamp updated_at
+        }
+    end
+
+    subgraph "User Management"
+        household {
+            integer household_id PK
+            text household_name
+            timestamp created_at
+            timestamp updated_at
+        }
+
+        household_membership {
+            integer user_id PK,FK
+            integer household_id PK,FK
+            text role
+            timestamp created_at
+            timestamp updated_at
+        }
+
+        household_join_request {
+            integer user_id PK,FK
+            integer household_id PK,FK
+            timestamp expires_at
+            integer email_id FK
+        }
+
+        email {
+            integer email_id PK
+            text message_content
+            integer,NULL sender_user_id FK
+            integer recipient_user_id FK
+            %% Emails are generated in the database first,
+            %% then they are sent out in periodic sweeps
+            %% because email handling is difficult
+            timestamp,NULL sent_at
+        }
+
+        user_by_email {
+            text email PK
+            integer user_id FK,UK
+        }
+
+        user_by_username {
+            text username PK
+            integer user_id FK,UK
+        }
+
+        user {
+            integer user_id PK
+            binary public_key
+            timestamp created_at
+            timestamp updated_at
+            binary password_salt
+            binary encrypted_private_key
+        }
+    end
