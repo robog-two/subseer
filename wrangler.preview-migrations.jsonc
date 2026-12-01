@@ -1,0 +1,14 @@
+// Used only by scripts/d1-migrate.sh to migrate the database that Previews use.
+// The database_id must match previews.d1_databases in wrangler.jsonc.
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "subseer",
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "subseer-preview",
+			"database_id": "e8537141-aa49-481e-a4af-f44dbd129210",
+			"migrations_dir": "database/d1"
+		}
+	]
+}
