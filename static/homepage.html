@@ -22,8 +22,23 @@
               hx-swap="outerHTML"
             >
             </div>
-            <a href="/logout"><button>Logout</button></a>
+            <span>
+              <a href="/account"><button type="button">Account</button></a>
+              <a href="/logout"><button type="button">Logout</button></a>
+            </span>
           </div>
+
+          <fieldset>
+            <legend>Invites</legend>
+            <div
+              hx-get="/api/homepage/invites"
+              hx-trigger="load, invitesChanged from:body"
+              hx-swap="innerHTML"
+            >
+              Loading…
+            </div>
+            <div id="responseInvite" role="status"></div>
+          </fieldset>
 
           <div class="pane-container">
             <div class="pane" id="pane-modify">
@@ -53,29 +68,6 @@
                       <button type="submit" name="submit">Create Household</button>
                     </div>
                     <div id="responseCreate"></div>
-                  </form>
-                </fieldset>
-                <fieldset>
-                  <legend>Join Household</legend>
-                  <form
-                    hx-post="/api/homepage/join-household"
-                    hx-target="#responseJoin"
-                    hx-swap="innerHTML"
-                  >
-                    <div class="field-row-stacked">
-                      <label for="householdCode">Join Household Via Code:</label>
-                      <input
-                        type="text"
-                        id="householdCode"
-                        name="householdCode"
-                        placeholder="Household Join Code"
-                        class="full-width"
-                      >
-                    </div>
-                    <div class="field-row">
-                      <button type="submit" name="submit">Join Household</button>
-                    </div>
-                    <div id="responseJoin"></div>
                   </form>
                 </fieldset>
                 <fieldset>
@@ -141,10 +133,5 @@
         </main>
       </div>
     </div>
-    <script src="/static/selfcsp/htmx.2.0.8.min.js"></script>
-    <script>
-      // Enable credentials (cookies) in HTMX requests
-      htmx.config.withCredentials = true;
-    </script>
   </body>
 </html>

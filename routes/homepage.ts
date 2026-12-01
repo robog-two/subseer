@@ -1,510 +1,272 @@
-import { Context, Hono } from "@hono/hono";
+import { Hono } from "@hono/hono";
 import { html } from "@hono/hono/html";
-import { db } from "../database/knex.ts";
-import { isLoggedIn } from "../cryptography.ts";
+import { db, type Role } from "../database/knex.ts";
+import {
+  type AppEnv,
+  formFields,
+  parseId,
+  requireUser,
+} from "../middlewares.ts";
+import { AppError } from "../sessions.ts";
+import {
+  endMembership,
+  lockHousehold,
+  managerCount,
+  memberCount,
+  removeUnclaimedAccess,
+  requireRole,
+  validHouseholdName,
+} from "./household.ts";
 
-const app = new Hono();
+export async function createHousehold(
+  userId: number,
+  rawName: string,
+): Promise<{ householdId: number; name: string }> {
+  const name = validHouseholdName(rawName);
+  return await db.transaction(async (trx) => {
+    const [{ household_id }] = await trx("household")
+      .insert({ household_name: name }).returning("household_id");
+    await trx("household_membership")
+      .insert({ user_id: userId, household_id, role: "Manager" });
+    return { householdId: household_id, name };
+  });
+}
 
-// Database objects
-type Household = {
-  household_id: number;
-  household_name: string;
-  created_at: Date;
-  updated_at: Date;
-  join_code: number;
-};
+export async function leaveHousehold(
+  userId: number,
+  householdId: number,
+): Promise<{ deleted: boolean }> {
+  return await db.transaction(async (trx) => {
+    await lockHousehold(trx, householdId);
+    const membership = await requireRole(trx, userId, householdId);
+    const members = await memberCount(trx, householdId);
 
-type HouseholdMembership = {
-  user_id: number;
-  household_id: number;
-  role: string;
-  created_at: Date;
-  updated_at: Date;
-};
+    if (
+      membership.role === "Manager" && members > 1 &&
+      await managerCount(trx, householdId) === 1
+    ) {
+      throw new AppError(
+        "Cannot leave a household with existing members and no manager. " +
+          "Promote another member to manage the household, or remove all members if you wish to delete the household.",
+      );
+    }
 
-type User = {
-  user_id: number;
-  username: string;
-  public_key: Uint8Array;
-  created_at: Date;
-  updated_at: Date;
-  password_salt: Uint8Array;
-  password_hash: Uint8Array;
-};
+    await endMembership(trx, userId, householdId);
+    if (members === 1) {
+      await trx("household").where({ household_id: householdId }).del();
+    }
+    return { deleted: members === 1 };
+  });
+}
+
+export async function householdsFor(userId: number, role?: Role) {
+  const query = db("household_membership as hm")
+    .join("household as h", "h.household_id", "hm.household_id")
+    .where("hm.user_id", userId)
+    .orderBy("h.household_id")
+    .select(
+      "h.household_id",
+      "h.household_name",
+      db("household_membership").count("*")
+        .whereRaw("?? = ??", [
+          "household_membership.household_id",
+          "h.household_id",
+        ])
+        .as("members"),
+      db("shared_account").count("*")
+        .whereRaw("?? = ??", ["shared_account.household_id", "h.household_id"])
+        .as("accounts"),
+    );
+  if (role) query.where("hm.role", role);
+  const rows = await query as unknown as {
+    household_id: number;
+    household_name: string;
+    members: number | string;
+    accounts: number | string;
+  }[];
+  return rows.map((r) => ({
+    householdId: r.household_id,
+    name: r.household_name,
+    members: Number(r.members),
+    accounts: Number(r.accounts),
+  }));
+}
+
+/** Closes an active invite owned by the user, joining them if accepted. */
+export async function answerInvite(
+  userId: number,
+  requestId: number,
+  accept: boolean,
+): Promise<void> {
+  await db.transaction(async (trx) => {
+    const request = await trx("household_join_request")
+      .where({ join_request_id: requestId, user_id: userId })
+      .first();
+    const gone = new AppError("That invite has expired.");
+    if (!request) throw gone;
+    await lockHousehold(trx, request.household_id);
+
+    const closed = await trx("household_join_request")
+      .where({ join_request_id: requestId, user_id: userId })
+      .where("expires_at", ">", new Date())
+      .update({ expires_at: new Date() });
+    if (closed !== 1) throw gone;
+
+    if (accept) {
+      await trx("household_membership")
+        .insert({
+          user_id: userId,
+          household_id: request.household_id,
+          role: "Member",
+        })
+        .onConflict(["user_id", "household_id"])
+        .ignore();
+    } else {
+      await removeUnclaimedAccess(trx, userId);
+    }
+  });
+}
+
+export async function invitesForUser(userId: number) {
+  return await db("household_join_request as j")
+    .join("household as h", "h.household_id", "j.household_id")
+    .join("email as e", "e.email_id", "j.email_id")
+    .leftJoin("user_by_username as u", "u.user_id", "e.sender_user_id")
+    .where("j.user_id", userId)
+    .where("j.expires_at", ">", new Date())
+    .orderBy("j.join_request_id")
+    .select(
+      "j.join_request_id",
+      "h.household_name",
+      "u.username as sender",
+    ) as {
+      join_request_id: number;
+      household_name: string;
+      sender: string | null;
+    }[];
+}
+
+const app = new Hono<AppEnv>();
+app.use(...requireUser);
 
 // Route to return username of currently logged in user
-app.get("/get-username", async (c: Context) => {
-  // Check log-in
-  // deno-lint-ignore no-explicit-any
-  const { loggedIn, userId } = await isLoggedIn(c as any);
-
-  // Ensure user is logged in
-  if (!loggedIn || !userId) {
-    return c.html(
-      html`
-        "Error: You are not logged in. Return to login page."
-      `,
-    );
-  }
-  const userID: number = userId;
-
-  // Retrieve username
-  const user = await db("user_account")
-    .select("username")
-    .where({ user_id: userID })
+app.get("/get-username", async (c) => {
+  const user = await db("user_by_username")
+    .where({ user_id: c.get("auth").userId })
     .first();
-
-  // Ensure user is returned properly
-  if (!user) {
-    return c.html(
-      html`
-        "Error: Username not found."
-      `,
-    );
-  }
-
-  const username = user.username;
-
-  return c.html(
-    html`
-      Currently logged in as: ${username}
-    `,
-  );
+  return c.html(html`Currently logged in as: ${user?.username}`);
 });
+
+async function householdCards(userId: number, role: Role) {
+  const households = await householdsFor(userId, role);
+  if (households.length === 0) {
+    return html`You are not a ${role.toLowerCase()} of any households.`;
+  }
+  return html`
+    ${households.map((h) =>
+      html`
+        <div class="household-card">
+          <h3>${h.name} (ID: ${h.householdId})</h3>
+          Members: ${h.members} | Accounts: ${h.accounts} |
+          <a href="/household?householdId=${h.householdId}" class="btn">View
+            Household Details</a>
+        </div>
+      `
+    )}
+  `;
+}
 
 // Route to return manager household information
 // Assisted by Gemini 3.1 Pro
-app.get("/manager-households", async (c: Context) => {
-  let managerHTML: string = "";
-
-  // Check log-in
-  // deno-lint-ignore no-explicit-any
-  const { loggedIn, userId } = await isLoggedIn(c as any);
-
-  // Ensure user is logged in
-  if (!loggedIn || !userId) {
-    return c.html(
-      html`
-        "Error: You are not logged in. Return to login page."
-      `,
-    );
-  }
-  const userID: number = userId;
-
-  // Get households connections where user is a manager
-  const householdConnections = await db("household_membership")
-    .where({ user_id: userID, role: "Manager" });
-
-  // If no households, just return a string
-  if (householdConnections.length === 0) {
-    return c.html(
-      html`
-        "You are not a manager in any household."
-      `,
-    );
-  }
-
-  // Get households from those connections
-  for (const householdConn of householdConnections) {
-    const household = await db("household")
-      .where({ household_id: householdConn.household_id })
-      .first();
-
-    const memberCountRes = await db("household_membership")
-      .where({ household_id: householdConn.household_id })
-      .count("* as count").first();
-
-    const accountCountRes = await db("shared_vault_password")
-      .where({ group_id: householdConn.household_id })
-      .count("* as count").first();
-
-    const numMembers = memberCountRes?.count || 0;
-    const numAccounts = accountCountRes?.count || 0;
-
-    // Convert household objects into individual divs
-    managerHTML += `
-      <div class="household-card">
-        <h3>${household.household_name} (ID: ${household.household_id})</h3>
-        Members: ${numMembers} |
-        Accounts: ${numAccounts} |
-        <a href="/household?householdId=${household.household_id}" class="btn">View Household Details</a>
-      </div>
-    `;
-  }
-
-  // Return html
-  return c.html(managerHTML);
-});
+app.get(
+  "/manager-households",
+  async (c) => c.html(await householdCards(c.get("auth").userId, "Manager")),
+);
 
 // Route to return member household information
 // Assisted by Gemini 3.1 Pro
-app.get("/member-households", async (c: Context) => {
-  let memberHTML: string = "";
+app.get(
+  "/member-households",
+  async (c) => c.html(await householdCards(c.get("auth").userId, "Member")),
+);
 
-  // Check log-in
-  // deno-lint-ignore no-explicit-any
-  const { loggedIn, userId } = await isLoggedIn(c as any);
-
-  // Ensure user is logged in
-  if (!loggedIn || !userId) {
-    return c.html(
-      html`
-        "Error: You are not logged in. Return to login page."
-      `,
-    );
-  }
-  const userID: number = userId;
-
-  // Get households connections where user is a member
-  const householdConnections = await db("household_membership")
-    .where({ user_id: userID, role: "Member" });
-
-  // If no households, just return a string
-  if (householdConnections.length === 0) {
-    return c.html(
-      html`
-        "You are not a member in any household."
-      `,
-    );
-  }
-
-  // Get households from those connections
-  for (const householdConn of householdConnections) {
-    const household = await db("household")
-      .where({ household_id: householdConn.household_id })
-      .first();
-
-    const memberCountRes = await db("household_membership")
-      .where({ household_id: householdConn.household_id })
-      .count("* as count").first();
-
-    const accountCountRes = await db("shared_vault_password")
-      .where({ group_id: householdConn.household_id })
-      .count("* as count").first();
-
-    const numMembers = memberCountRes?.count || 0;
-    const numAccounts = accountCountRes?.count || 0;
-
-    // Convert household objects into individual divs
-    memberHTML += `
-      <div class="household-card">
-        <h3>${household.household_name} (ID: ${household.household_id})</h3>
-        Members: ${numMembers} |
-        Accounts: ${numAccounts} |
-        <a href="/household?householdId=${household.household_id}" class="btn">View Household Details</a>
-      </div>
-    `;
-  }
-
-  // Return html
-  return c.html(memberHTML);
-});
-
-app.get("/leave-dropdown", async (c: Context) => {
-  let dropdownHTML: string = "";
-  // deno-lint-ignore no-explicit-any
-  const { loggedIn, userId } = await isLoggedIn(c as any);
-
-  // Ensure user is logged in
-  if (!loggedIn || !userId) {
-    return c.html(
-      html`
-        "Error: You are not logged in. Return to login page."
-      `,
-    );
-  }
-  const userID: number = userId;
-
-  // Get households
-  const households = await db("household_membership")
-    .where({ user_id: userID });
-
+app.get("/leave-dropdown", async (c) => {
+  const households = await householdsFor(c.get("auth").userId);
   if (households.length === 0) {
     return c.html(
-      `<option value="" disabled selected>Not part of any households</option>`,
+      html`<option value="" disabled selected>Not part of any households</option>`,
     );
   }
-
-  // Parse households into options for form
-  dropdownHTML +=
-    `<option value="" disabled selected>Select a household...</option>\n`;
-  for (const household of households) {
-    const householdData = await db("household")
-      .select("household_name")
-      .where({ household_id: household.household_id })
-      .first();
-
-    if (householdData) {
-      dropdownHTML +=
-        `<option value="${household.household_id}">${householdData.household_name} (#${household.household_id})</option>\n`;
-    }
-  }
-
-  return c.html(dropdownHTML);
-});
-
-// Route to join a household
-app.post("/join-household", async (c: Context) => {
-  const body = await c.req.parseBody();
-
-  // deno-lint-ignore no-explicit-any
-  const { loggedIn, userId } = await isLoggedIn(c as any);
-
-  // Ensure user is logged in
-  if (!loggedIn || !userId) {
-    return c.html(
-      html`
-        "Error: You are not logged in. Return to login page."
-      `,
-    );
-  }
-  const userID: number = userId;
-
-  // Parse input as a number
-  const householdCode = body["householdCode"];
-
-  // Ensure input is a string, not a file
-  if (typeof householdCode !== "string") {
-    return c.html(
-      html`
-        "Error: Household Join Code must be a valid six digit integer code."
-      `,
-    );
-  }
-
-  // Ensure input is 6 digit integer
-  if (!/^\d{6}$/.test(householdCode.trim())) {
-    return c.html(
-      html`
-        "Error: Household Join Code must be a valid six digit integer code."
-      `,
-    );
-  }
-
-  const parsedJoinCode = Number.parseInt(householdCode.trim(), 10);
-
-  // Check to see if code exists in database
-  const household = await db<Household>("household")
-    .where({ join_code: parsedJoinCode })
-    .first();
-  if (!household) {
-    return c.html(
-      html`
-        "Error: Household Join Code does not exist."
-      `,
-    );
-  }
-
-  const householdID: number = household.household_id;
-
-  const checkConnection = await db<HouseholdMembership>("household_membership")
-    .where({ user_id: userID, household_id: householdID })
-    .first();
-  if (checkConnection) {
-    return c.html(
-      html`
-        "Error: You are already enrolled in this household."
-      `,
-    );
-  }
-
-  // Insert new household membership connection
-  await db<HouseholdMembership>("household_membership")
-    .insert({ user_id: userID, household_id: householdID, role: "Member" });
-
-  // Success alert
-  const householdName: string = household.household_name;
-  c.header("HX-Trigger", "updateDropdown");
-  return c.html(
-    html`
-      "UserID: ${userID} successfully joined household: ${householdName}. Refreshing
-      page!"
-    `,
-  );
+  return c.html(html`
+    <option value="" disabled selected>Select a household...</option>
+    ${households.map((h) =>
+      html`<option value="${h.householdId}">${h.name} (#${h.householdId})</option>`
+    )}
+  `);
 });
 
 // Route to create a household
-app.post("/create-household", async (c: Context) => {
-  const body = await c.req.parseBody();
-
-  // deno-lint-ignore no-explicit-any
-  const { loggedIn, userId } = await isLoggedIn(c as any);
-
-  // Ensure user is logged in
-  if (!loggedIn || !userId) {
-    return c.html(
-      html`
-        "Error: You are not logged in. Return to login page."
-      `,
-    );
-  }
-  const userID: number = userId;
-
-  const householdName = body["householdName"];
-
-  // Ensure input is a string, not a file
-  if (typeof householdName !== "string") {
-    return c.html(
-      html`
-        "Error: Household Name must be alphanumeric with max 32 characters."
-      `,
-    );
-  }
-
-  // Check alphanumeric and 32 or less characters
-  if (!/^[a-zA-Z0-9]{1,32}$/.test(householdName.trim())) {
-    return c.html(
-      html`
-        "Error: Household Name must be alphanumeric with max 32 characters."
-      `,
-    );
-  }
-
-  // Generate new join code (stretch goal, make more secure??)
-  let joinCode: number;
-  let tempHousehold: Household | undefined;
-
-  do {
-    joinCode = Math.floor(100000 + Math.random() * 900000);
-
-    // Check and see if join code exists
-    tempHousehold = await db<Household>("household")
-      .where({ join_code: joinCode })
-      .first();
-  } while (tempHousehold);
-
-  // Insert new household
-  const [household] = await db<Household>("household")
-    .insert({ household_name: householdName, join_code: joinCode })
-    .returning("*");
-
-  // Insert new member connection
-  const householdID: number = household.household_id;
-  await db<HouseholdMembership>("household_membership")
-    .insert({ user_id: userID, household_id: householdID, role: "Manager" });
-
-  // Success alert
-  c.header("HX-Trigger", "updateDropdown");
-  return c.html(
-    html`
-      "UserID: ${userID} successfully created household: '${householdName}' with join
-      code ${joinCode}."
-    `,
+app.post("/create-household", formFields("householdName"), async (c) => {
+  const { name } = await createHousehold(
+    c.get("auth").userId,
+    c.req.valid("form").householdName,
   );
+  c.header("HX-Trigger", "updateDropdown");
+  return c.html(html`Successfully created household: '${name}'.`);
 });
 
 // Route to attempt to leave a household
-app.post("/leave-household", async (c: Context) => {
-  const body = await c.req.parseBody();
-
-  const { loggedIn, userId } = await isLoggedIn(c as any);
-
-  // Ensure user is logged in
-  if (!loggedIn || !userId) {
-    return c.html(
-      html`
-        "Error: You are not logged in. Return to login page."
-      `,
-    );
-  }
-  const userID: number = userId;
-
-  const householdID = body["householdID"];
-
-  // Ensure householdID is not a file
-  if (typeof householdID !== "string") {
-    return c.html(
-      html`
-        "Error: Household ID must reference a valid, existing household that you are
-        in."
-      `,
-    );
-  }
-
-  // Ensure householdID is numeric
-  if (!/^\d+$/.test(householdID.trim())) {
-    return c.html(
-      html`
-        "Error: Household ID must reference a valid, existing household that you are
-        in."
-      `,
-    );
-  }
-
-  // Ensure householdID references a household that exists
-  const household = await db<Household>("household")
-    .where({ household_id: householdID }).first();
-  if (!household) {
-    return c.html(
-      html`
-        "Error: Household ID must reference a valid, existing household that you are
-        in."
-      `,
-    );
-  }
-
-  // Check to see if user actually is a part of the household
-  const connection = await db<HouseholdMembership>("household_membership")
-    .where({ household_id: householdID, user_id: userID })
-    .first();
-  if (!connection) {
-    return c.html(
-      html`
-        "Error: Household ID must reference a valid, existing household that you are
-        in."
-      `,
-    );
-  }
-
-  let otherManager: boolean = false;
-  // Check to see if there are others in the household, see if there are other managers (if user is manager)
-  const users = await db<HouseholdMembership>("household_membership")
-    .where({ household_id: householdID });
-
-  if (connection.role === "Manager" && users.length > 1) {
-    for (const user of users) {
-      if (user.role === "Manager" && user.user_id !== userID) {
-        otherManager = true;
-        break;
-      }
-    }
-
-    if (!otherManager) {
-      return c.html(
-        html`
-          "Error: Cannot leave a household with existing members and no manager. Inform
-          members to leave."
-        `,
-      );
-    }
-  }
-
-  // Remove user connection
-  await db<HouseholdMembership>("household_membership")
-    .where({ household_id: householdID, user_id: userID })
-    .del();
-
-  // Delete household if no one in household
-  if (users.length === 1) {
-    await db<Household>("household")
-      .where({ household_id: householdID })
-      .del();
-
-    c.header("HX-Trigger", "updateDropdown");
-    return c.html(
-      html`
-        "Household successfully left with no users, deleting household."
-      `,
-    );
-  }
-
+app.post("/leave-household", formFields("householdID"), async (c) => {
+  const { deleted } = await leaveHousehold(
+    c.get("auth").userId,
+    parseId(c.req.valid("form").householdID),
+  );
   c.header("HX-Trigger", "updateDropdown");
   return c.html(
-    html`
-      "Household successfully left."
-    `,
+    deleted
+      ? html`Household successfully left with no users, deleting household.`
+      : html`You've left that household.`,
   );
 });
+
+app.get("/invites", async (c) => {
+  const invites = await invitesForUser(c.get("auth").userId);
+  if (invites.length === 0) return c.html(html`You have no pending invites.`);
+  return c.html(html`
+    ${invites.map((invite) =>
+      html`
+        <div class="invite-row">
+          <span>${invite.sender ?? "Someone"} invited you to
+            <strong>${invite.household_name}</strong></span>
+          <button type="button" hx-target="#responseInvite"
+            hx-post="/api/homepage/invites/${invite.join_request_id}/accept">
+            Accept
+          </button>
+          <button type="button" hx-target="#responseInvite"
+            hx-post="/api/homepage/invites/${invite.join_request_id}/decline">
+            Decline
+          </button>
+        </div>
+      `
+    )}
+  `);
+});
+
+for (const answer of ["accept", "decline"] as const) {
+  app.post(`/invites/:requestId/${answer}`, async (c) => {
+    await answerInvite(
+      c.get("auth").userId,
+      parseId(c.req.param("requestId")),
+      answer === "accept",
+    );
+    c.header("HX-Trigger", "updateDropdown, invitesChanged");
+    return c.html(
+      answer === "accept"
+        ? html`Household added to your account.`
+        : html`Invitation declined.`,
+    );
+  });
+}
 
 // DEPRECATED
 // Route to view household information (members, managers, etc.)

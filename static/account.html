@@ -2,16 +2,25 @@
 <html lang="en">
   <head>
     <!-- INSERT_HEAD_HTML -->
-    <title>Document</title>
+    <title>SubSeer - Account</title>
   </head>
-  <body>
+  <body class="wide-window">
     <div class="window">
       <div class="title-bar">
         <div class="title-bar-text">
           Account
         </div>
       </div>
-      <div class="window-body"></div>
+      <div class="window-body">
+        <p><a href="/homepage">Back to home page</a></p>
+        <div
+          id="account-details"
+          hx-get="/api/account/details"
+          hx-trigger="load, sessionsChanged from:body"
+        >
+          Loading…
+        </div>
+      </div>
     </div>
   </body>
 </html>

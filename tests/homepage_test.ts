@@ -1,424 +1,430 @@
 // Assisted-by: Google Gemini:Gemini-3.1-Pro
+// (the original suite, since rewritten for invites and sessions)
 
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
-import { sign } from "hono/jwt";
-import { getJWTSecret } from "../cryptography.ts";
-import homepageApp from "../routes/homepage.ts";
-import { db, runMigrations } from "../database/knex.ts";
+import { db } from "../database/knex.ts";
+import { sendPending } from "../email.ts";
+import { cleanup } from "../main.ts";
+import {
+  captureMail,
+  databaseTest,
+  newUser,
+  nonceIn,
+  PASSWORD,
+} from "./helpers.ts";
 
-async function makeJwtCookie(userId: number) {
-  const token = await sign(
-    {
-      id: userId,
-      exp: Math.floor(Date.now() / 1000) + (60 * 60),
-      iss: "subseer",
-    },
-    await getJWTSecret(),
-    "HS512",
-  );
+type User = Awaited<ReturnType<typeof newUser>>;
 
-  return `jwt=${token}`;
-}
+const past = () => new Date(Date.now() - 60 * 60 * 1000);
 
-async function createTestUser(username: string) {
-  const [user] = await db("user_account")
-    .insert({
-      username: username,
-      public_key: new Uint8Array([1]),
-      password_salt: new Uint8Array([1]),
-      encrypted_private_key: new Uint8Array([1]),
-    })
-    .returning("user_id");
-  return user.user_id;
-}
+databaseTest("households", async (t) => {
+  const mail = captureMail();
+  const alice = await newUser(mail, "alice");
+  const bob = await newUser(mail, "bob");
+  const carol = await newUser(mail, "carol");
+  let home = 0;
+  let netflix = 0;
 
-async function createTestHousehold(name: string, code: number) {
-  let attempts = 0;
-  while (attempts < 10) {
-    try {
-      const [household] = await db("household")
-        .insert({
-          household_name: name,
-          join_code: code,
-        })
-        .returning("household_id");
-      return household.household_id;
-    } catch (e: any) {
-        // Handle join_code collision by randomizing the code on failure
-        if (e.message && e.message.includes("unique constrain")) {
-            code = Math.floor(Math.random() * 900000) + 100000;
-            attempts++;
-        } else {
-            throw e;
-        }
+  const invite = async (by: User, invitee: string, password = PASSWORD) => {
+    const base = `/api/household/${home}/invites`;
+    const modal = await by.client.post(`${base}/prompt`, { invitee });
+    if (modal.status !== 200) return modal;
+    return await by.client.post(base, {
+      invitee,
+      password,
+      nonce: nonceIn(modal.text),
+    });
+  };
+  const copiesFor = async (user: User) =>
+    (await db("user_vault_access").where({ user_id: user.userId })).length;
+  const store = (serviceName: string, servicePassword: string) =>
+    alice.client.request("PUT", "/api/keychain/store", {
+      householdId: String(home),
+      serviceName,
+      serviceUsername: "",
+      servicePassword,
+    });
+  const pendingFor = async (user: User) =>
+    (await db("household_join_request")
+      .where({ user_id: user.userId })
+      .where("expires_at", ">", new Date())
+      .first())?.join_request_id;
+  const roleOf = async (user: User) =>
+    (await db("household_membership")
+      .where({ user_id: user.userId, household_id: home }).first())?.role;
+  const unlock = async (user: User, item: number, password = PASSWORD) => {
+    const modal = await user.client.get(
+      `/api/keychain/unlock?credentialId=${item}`,
+    );
+    if (modal.status !== 200) return modal;
+    return await user.client.post("/api/keychain/unlock", {
+      credentialId: String(item),
+      password,
+      nonce: nonceIn(modal.text),
+    });
+  };
+  const join = async (user: User) => {
+    // Skip the cooldown left by earlier invites
+    await db("household_join_request")
+      .where({ user_id: user.userId })
+      .update({ expires_at: past() });
+    await invite(alice, user.username);
+    await user.client.post(
+      `/api/homepage/invites/${await pendingFor(user)}/accept`,
+    );
+  };
+
+  await t.step("create", async () => {
+    const bad = await alice.client.post("/api/homepage/create-household", {
+      householdName: "Not <ok>",
+    });
+    assertEquals(bad.status, 422);
+    await alice.client.post("/api/homepage/create-household", {
+      householdName: " Home ",
+    });
+    const row = await db("household").first();
+    home = row!.household_id;
+    assertEquals(row!.household_name, "Home");
+    assertStringIncludes(
+      (await alice.client.get("/api/homepage/manager-households")).text,
+      "Home",
+    );
+  });
+
+  await t.step("store a password", async () => {
+    const result = await alice.client.request("PUT", "/api/keychain/store", {
+      householdId: String(home),
+      serviceName: "<Netflix>",
+      serviceUsername: "a@example.test",
+      servicePassword: "hunter2",
+    });
+    assertEquals(result.redirect, `/household?householdId=${home}`);
+    netflix = (await db("shared_account").first())!.item_id;
+
+    const tooLong = await alice.client.request("PUT", "/api/keychain/store", {
+      householdId: String(home),
+      serviceName: "Long",
+      serviceUsername: "",
+      servicePassword: "é".repeat(96),
+    });
+    assertEquals(tooLong.status, 422);
+    const outsider = await bob.client.request("PUT", "/api/keychain/store", {
+      householdId: String(home),
+      serviceName: "Mine",
+      serviceUsername: "",
+      servicePassword: "x",
+    });
+    assertEquals(outsider.status, 403);
+  });
+
+  await t.step("invites need the manager's password", async () => {
+    const wrong = await invite(alice, "bob", "wrong password");
+    assertEquals(wrong.status, 422);
+    assertStringIncludes(wrong.text, "That password is not correct.");
+    assertStringIncludes(wrong.text, 'name="invitee" value="bob"');
+    // The same for an account which does not exist
+    const ghost = await invite(alice, "nobody", "wrong password");
+    assertStringIncludes(ghost.text, "That password is not correct.");
+    assertEquals(await db("household_join_request"), []);
+    assertEquals(await copiesFor(bob), 0);
+  });
+
+  await t.step("invites", async () => {
+    const real = await invite(alice, bob.address);
+    const fake = await invite(alice, "nobody@example.test");
+    assertEquals(real.text, fake.text);
+    // Repeats are silently ignored during the cooldown
+    await invite(alice, "bob");
+    assertEquals((await db("household_join_request")).length, 1);
+
+    await sendPending();
+    const message = mail.sent.findLast((m) => m.to === bob.address)!;
+    assertStringIncludes(message.text, "invited you to join Home on SubSeer");
+    assertStringIncludes(message.text, "Hi bob,");
+    assertStringIncludes(
+      (await bob.client.get("/api/homepage/invites")).text,
+      "Home",
+    );
+
+    // Prepared, but unreadable until accepted
+    assertEquals(await copiesFor(bob), 1);
+    assertEquals((await unlock(bob, netflix)).status, 403);
+
+    // Passwords added while the invite is open are prepared as well
+    await store("Later", "second secret");
+    assertEquals(await copiesFor(bob), 2);
+
+    const id = (await pendingFor(bob))!;
+    const theft = await carol.client.post(
+      `/api/homepage/invites/${id}/accept`,
+    );
+    assertEquals(theft.status, 422);
+    await bob.client.post(`/api/homepage/invites/${id}/accept`);
+    assertEquals(await roleOf(bob), "Member");
+    // Readable straight away
+    assertStringIncludes((await unlock(bob, netflix)).text, "hunter2");
+    const later = (await db("shared_account")
+      .where({ service_name: "Later" }).first())!.item_id;
+    assertStringIncludes((await unlock(bob, later)).text, "second secret");
+    // Closed, but kept
+    assertEquals(await pendingFor(bob), undefined);
+    assertEquals((await db("household_join_request")).length, 1);
+    const replay = await bob.client.post(
+      `/api/homepage/invites/${id}/accept`,
+    );
+    assertEquals(replay.status, 422);
+  });
+
+  await t.step("decline, cancel and expiry", async () => {
+    await invite(alice, "carol");
+    assertEquals(await copiesFor(carol), 2);
+    await carol.client.post(
+      `/api/homepage/invites/${await pendingFor(carol)}/decline`,
+    );
+    assertEquals(await copiesFor(carol), 0);
+    await invite(alice, "carol"); // cooldown after declining
+    assertEquals(await pendingFor(carol), undefined);
+
+    await db("household_join_request").update({ expires_at: past() });
+    await invite(alice, "carol");
+    const cancelled = (await pendingFor(carol))!;
+    assertEquals(await copiesFor(carol), 2);
+    await alice.client.post(
+      `/api/household/${home}/invites/${cancelled}/cancel`,
+    );
+    assertEquals(await copiesFor(carol), 0);
+    const late = await carol.client.post(
+      `/api/homepage/invites/${cancelled}/accept`,
+    );
+    assertEquals(late.status, 422);
+    assertEquals(await roleOf(carol), undefined);
+    // Cancelled invites are never emailed
+    const sent = mail.sent.length;
+    await sendPending();
+    assertEquals(mail.sent.length, sent);
+
+    const history = await alice.client.get(
+      `/api/household/${home}/invites`,
+    );
+    assertStringIncludes(history.text, "Past invites");
+    assertStringIncludes(history.text, "carol");
+    assertEquals((await db("household_join_request")).length, 3);
+  });
+
+  await t.step("cleanup removes copies for expired invites", async () => {
+    await db("household_join_request").update({ expires_at: past() });
+    await invite(alice, "carol");
+    await cleanup();
+    assertEquals(await copiesFor(carol), 2); // still open
+    await db("household_join_request").update({ expires_at: past() });
+    await cleanup();
+    assertEquals(await copiesFor(carol), 0);
+    assertEquals(await copiesFor(bob), 2); // members keep theirs
+    assertEquals((await db("household_join_request")).length, 4);
+  });
+
+  await t.step("invite volume limit", async () => {
+    // SQLite returns binary columns in a form it will not accept back
+    const public_key = new Uint8Array(
+      (await db("user").where({ user_id: alice.userId }).first())!.public_key,
+    );
+    for (let i = 0; i < 10; i++) {
+      const [{ user_id }] = await db("user").insert({
+        public_key,
+        password_salt: new Uint8Array([1]),
+        encrypted_private_key: new Uint8Array([1]),
+      }).returning("user_id");
+      await db("user_by_username").insert({ username: `extra${i}`, user_id });
+      assertEquals((await invite(alice, `extra${i}`)).status, 200);
     }
-  }
-  return -1;
-}
-
-// Test all homepage routes
-Deno.test("homepage routes test suite", async (t) => {
-  await runMigrations();
-
-  const uniqueSuffix = Date.now().toString();
-  const aliceName = `Alice${uniqueSuffix}`;
-  const bobName = `Bob${uniqueSuffix}`;
-  const charlieName = `Charlie${uniqueSuffix}`;
-  const houseA = `AliceHouse${uniqueSuffix}`;
-  const houseB = `SharedHouse${uniqueSuffix}`;
-
-  let managerId: number;
-  let memberId: number;
-  let outsiderId: number;
-  let singleHouseId: number;
-  let sharedHouseId: number;
-  
-  let aliceCode = 111111 + Math.floor(Math.random() * 1000);
-  let sharedCode = 222222 + Math.floor(Math.random() * 1000);
-
-  // Add dummy data to the database
-  await t.step("setup data", async () => {
-    managerId = await createTestUser(aliceName);
-    memberId = await createTestUser(bobName);
-    outsiderId = await createTestUser(charlieName);
-
-    singleHouseId = await createTestHousehold(houseA, aliceCode);
-    sharedHouseId = await createTestHousehold(houseB, sharedCode);
-
-    // Alice is manager of singleHouseId and sharedHouseId
-    await db("household_membership").insert([
-      { user_id: managerId, household_id: singleHouseId, role: "Manager" },
-      { user_id: managerId, household_id: sharedHouseId, role: "Manager" },
-    ]);
-
-    // Bob is member of sharedHouseId
-    await db("household_membership").insert([
-      { user_id: memberId, household_id: sharedHouseId, role: "Member" },
-    ]);
+    assertEquals((await invite(alice, "carol")).status, 429);
+    await db("household_join_request").update({ expires_at: past() });
   });
 
-  // Unit test for get-username route
-  await t.step("get-username test", async () => {
-    // Success Case
-    const res = await homepageApp.request("/get-username", {
-      headers: { Cookie: await makeJwtCookie(managerId) }
-    });
-    assertEquals(res.status, 200);
-    const html = await res.text();
-    assertStringIncludes(html, aliceName);
+  await t.step("Grant fills gaps in access", async () => {
+    // Like a member who joined by code before invites existed
+    await db("user_vault_access").where({ user_id: bob.userId }).del();
+    assertEquals((await unlock(bob, netflix)).status, 403);
+    const members = await alice.client.get(`/api/household/${home}/members`);
+    assertStringIncludes(members.text, "Missing access: 2");
 
-    // Failure Case: not logged in
-    const noAuthRes = await homepageApp.request("/get-username");
-    assertEquals(noAuthRes.status, 200);
-    const noAuthHtml = await noAuthRes.text();
-    assertStringIncludes(noAuthHtml, "Error: You are not logged in.");
+    const path = `/api/household/${home}/members/${bob.userId}/grant`;
+    const modal = await alice.client.get(path);
+    const wrong = await alice.client.post(path, {
+      password: "wrong password",
+      nonce: nonceIn(modal.text),
+    });
+    assertEquals(wrong.status, 422);
+    assert(!wrong.text.includes("password-modal-overlay"));
+    const granted = await alice.client.post(path, {
+      password: PASSWORD,
+      nonce: nonceIn(wrong.text),
+    });
+    assertStringIncludes(granted.text, "Shared 2");
+    assertStringIncludes((await unlock(bob, netflix)).text, "hunter2");
   });
 
-  // Unit test for manager-households route
-  await t.step("manager-households test", async () => {
-    // Success Case: Alice has 2 manager households
-    const res = await homepageApp.request("/manager-households", {
-      headers: { Cookie: await makeJwtCookie(managerId) }
-    });
-    assertEquals(res.status, 200);
-    const html = await res.text();
-    assertStringIncludes(html, houseA);
-    assertStringIncludes(html, houseB);
-
-    // Failure Case: Bob has NO manager households
-    const resBob = await homepageApp.request("/manager-households", {
-      headers: { Cookie: await makeJwtCookie(memberId) }
-    });
-    assertEquals(resBob.status, 200);
-    assertStringIncludes(await resBob.text(), "You are not a manager in any household.");
-
-    // Failure Case: No auth
-    const noAuthRes = await homepageApp.request("/manager-households");
-    assertStringIncludes(await noAuthRes.text(), "Error: You are not logged in.");
+  await t.step("access history is for managers", async () => {
+    const mine = await alice.client.get(`/household?householdId=${home}`);
+    assertStringIncludes(mine.text, "Password Access History");
+    assertStringIncludes(mine.text, "&lt;Netflix&gt;");
+    assertStringIncludes(mine.text, "<td>bob</td>");
+    const theirs = await bob.client.get(`/household?householdId=${home}`);
+    assertStringIncludes(theirs.text, "Viewing as bob - Member");
+    for (const secret of ["Access History", "Invites", "Delete"]) {
+      assert(!theirs.text.includes(secret), secret);
+    }
+    const outsider = await carol.client.get(`/household?householdId=${home}`);
+    assertEquals(outsider.status, 403);
   });
 
-  // Unit test for member-households route
-  await t.step("member-households test", async () => {
-    // Success Case: Bob is Member in 1 household
-    const resBob = await homepageApp.request("/member-households", {
-      headers: { Cookie: await makeJwtCookie(memberId) }
-    });
-    assertEquals(resBob.status, 200);
-    const html = await resBob.text();
-    assertStringIncludes(html, houseB);
-
-    // Failure Case: Alice has NO "Member" connections (she's a "Manager")
-    const resAlice = await homepageApp.request("/member-households", {
-      headers: { Cookie: await makeJwtCookie(managerId) }
-    });
-    assertStringIncludes(await resAlice.text(), "You are not a member in any household.");
-
-    // Failure Case: No auth
-    const noAuthRes = await homepageApp.request("/member-households");
-    assertStringIncludes(await noAuthRes.text(), "Error: You are not logged in.");
+  await t.step("members cannot manage", async () => {
+    const base = `/api/household/${home}`;
+    for (
+      const [method, path, form] of [
+        ["PATCH", base, { householdName: "Taken" }],
+        ["DELETE", base],
+        ["PATCH", `${base}/members/${bob.userId}/role`, { role: "Manager" }],
+        ["DELETE", `${base}/members/${alice.userId}`],
+        ["POST", `${base}/invites/prompt`, { invitee: "carol" }],
+        [
+          "POST",
+          `${base}/invites`,
+          { invitee: "carol", password: PASSWORD, nonce: "1" },
+        ],
+        ["GET", `${base}/invites`],
+        ["GET", `${base}/members/${bob.userId}/grant`],
+        ["DELETE", `/api/keychain/delete?accountId=${netflix}`],
+      ] as [string, string, Record<string, string>?][]
+    ) {
+      const result = await bob.client.request(method, path, form);
+      assertEquals(result.status, 403, `${method} ${path}`);
+    }
   });
 
-  // Unit test for leave-dropdown route
-  await t.step("leave-dropdown test", async () => {
-    // Success Case: Bob is in sharedHouseId
-    const resBob = await homepageApp.request("/leave-dropdown", {
-      headers: { Cookie: await makeJwtCookie(memberId) }
+  await t.step("rename", async () => {
+    const path = `/api/household/${home}`;
+    const bad = await alice.client.request("PATCH", path, {
+      householdName: "no spaces",
     });
-    assertEquals(resBob.status, 200);
-    const htmlBob = await resBob.text();
-    assertStringIncludes(htmlBob, `<option value="${sharedHouseId}">`);
-
-    // Failure Case: Charlie is in no households
-    const resCharlie = await homepageApp.request("/leave-dropdown", {
-      headers: { Cookie: await makeJwtCookie(outsiderId) }
-    });
-    assertStringIncludes(await resCharlie.text(), "Not part of any households");
-    
-    // Failure Case: No auth
-    const noAuthRes = await homepageApp.request("/leave-dropdown");
-    assertStringIncludes(await noAuthRes.text(), "Error: You are not logged in.");
+    assertEquals(bad.status, 422);
+    await alice.client.request("PATCH", path, { householdName: "Flat" });
+    assertEquals((await db("household").first())!.household_name, "Flat");
   });
 
-  // Unit test for join-household route
-  await t.step("join-household test", async () => {
-    // We need the ACTUAL code AliceHouse got
-    const aliceHouseData = await db("household").where({ household_id: singleHouseId }).first();
-    const actualAliceCode = aliceHouseData.join_code;
-
-    const formData = new FormData();
-    formData.append("householdCode", actualAliceCode.toString());
-
-    // Success Case: Charlie joins Alice House
-    const resCharlie = await homepageApp.request("/join-household", {
-      method: "POST",
-      headers: { Cookie: await makeJwtCookie(outsiderId) },
-      body: formData
+  await t.step("a household keeps at least one manager", async () => {
+    const role = (user: User, value: string) =>
+      alice.client.request(
+        "PATCH",
+        `/api/household/${home}/members/${user.userId}/role`,
+        { role: value },
+      );
+    assertEquals((await role(alice, "Member")).status, 422);
+    const leave = await alice.client.post("/api/homepage/leave-household", {
+      householdID: String(home),
     });
-    assertEquals(resCharlie.status, 200);
-    assertStringIncludes(await resCharlie.text(), `successfully joined household: ${houseA}`);
+    assertEquals(leave.status, 422);
 
-    // Failure: Cannot join again (Duplicate connection)
-    const formDataDupe = new FormData();
-    formDataDupe.append("householdCode", actualAliceCode.toString());
-    const resCharlieDupe = await homepageApp.request("/join-household", {
-      method: "POST",
-      headers: { Cookie: await makeJwtCookie(outsiderId) },
-      body: formDataDupe
-    });
-    assertStringIncludes(await resCharlieDupe.text(), "already enrolled in this household");
-
-    // Failure: Form Data format invalid code
-    const invalidForm = new FormData();
-    invalidForm.append("householdCode", "111A");
-    const resInvalidCode = await homepageApp.request("/join-household", {
-      method: "POST",
-      headers: { Cookie: await makeJwtCookie(memberId) },
-      body: invalidForm
-    });
-    assertStringIncludes(await resInvalidCode.text(), "must be a valid six digit integer code");
+    await role(bob, "Manager");
+    assertEquals(await roleOf(bob), "Manager");
+    await role(bob, "Member");
+    assertEquals(await roleOf(bob), "Member");
   });
 
-  // Unit test for create-household route
-  await t.step("create-household test", async () => {
-    const formData = new FormData();
-    formData.append("householdName", `BrandNew${uniqueSuffix}`);
-
-    // Success Case: Charlie creates "BrandNewHouse"
-    const res = await homepageApp.request("/create-household", {
-        method: "POST",
-        headers: { Cookie: await makeJwtCookie(outsiderId) },
-        body: formData
-    });
-    assertEquals(res.status, 200);
-    assertStringIncludes(await res.text(), `successfully created household: 'BrandNew${uniqueSuffix}'`);
-
-    // Failure: Invalid Name
-    const invalidForm = new FormData();
-    invalidForm.append("householdName", "A Very Bad Name!!!");
-    const resInvalid = await homepageApp.request("/create-household", {
-        method: "POST",
-        headers: { Cookie: await makeJwtCookie(outsiderId) },
-        body: invalidForm
-    });
-    assertStringIncludes(await resInvalid.text(), "must be alphanumeric with max 32 characters");
+  await t.step("deleting requires being alone", async () => {
+    const path = `/api/household/${home}`;
+    assertEquals((await alice.client.request("DELETE", path)).status, 422);
+    const self = await alice.client.request(
+      "DELETE",
+      `${path}/members/${alice.userId}`,
+    );
+    assertEquals(self.status, 422);
   });
 
-  // Unit test for leave-household route
-  await t.step("leave-household test", async () => {
-    // Member leaving (Bob from sharedHouseId)
-    const formDataBob = new FormData();
-    formDataBob.append("householdID", sharedHouseId.toString());
-    const resBob = await homepageApp.request("/leave-household", {
-        method: "POST",
-        headers: { Cookie: await makeJwtCookie(memberId) },
-        body: formDataBob
-    });
-    assertEquals(resBob.status, 200);
-    assertStringIncludes(await resBob.text(), "Household successfully left.");
-    
-    // Manager leaving a house alone -> should delete house
-    const brandNewHouse = await db("household").where({ household_name: `BrandNew${uniqueSuffix}` }).first();
-    const cleanId = brandNewHouse.household_id;
-
-    const formDataManager = new FormData();
-    formDataManager.append("householdID", cleanId.toString());
-    const resManager = await homepageApp.request("/leave-household", {
-        method: "POST",
-        headers: { Cookie: await makeJwtCookie(outsiderId) },
-        body: formDataManager
-    });
-    assertStringIncludes(await resManager.text(), "Household successfully left with no users, deleting household.");
-    
-    // Manager trying to leave a house with remaining members
-    await db("household_membership").insert({ user_id: outsiderId, household_id: sharedHouseId, role: "Member" });
-
-    const formDataFail = new FormData();
-    formDataFail.append("householdID", sharedHouseId.toString());
-    const resAliceFail = await homepageApp.request("/leave-household", {
-        method: "POST",
-        headers: { Cookie: await makeJwtCookie(managerId) },
-        body: formDataFail
-    });
-    assertStringIncludes(await resAliceFail.text(), "Error: Cannot leave a household with existing members and no manager.");
+  await t.step("removed members lose access", async () => {
+    await alice.client.request(
+      "DELETE",
+      `/api/household/${home}/members/${bob.userId}`,
+    );
+    assertEquals(await roleOf(bob), undefined);
+    assertEquals(
+      await db("user_vault_access").where({ user_id: bob.userId }),
+      [],
+    );
+    assertEquals((await unlock(bob, netflix)).status, 403);
   });
 
-  // Integration test for create-household, leave-dropdown, leave-household route
-  await t.step("Integration: create -> verify drop-down -> leave", async () => {
-    // We create a fresh user so they have 0 households
-    const isolatedUserId = await createTestUser(`CharlieIsolated${Date.now()}`);
-
-    // 1. User creates a new household
-    const createName = `CharlieHouse${uniqueSuffix}`;
-    const createForm = new FormData();
-    createForm.append("householdName", createName);
-    const createRes = await homepageApp.request("/create-household", {
-      method: "POST",
-      headers: { Cookie: await makeJwtCookie(isolatedUserId) },
-      body: createForm
+  await t.step("leaving removes access", async () => {
+    await join(carol);
+    assertEquals(await copiesFor(carol), 2);
+    await carol.client.post("/api/homepage/leave-household", {
+      householdID: String(home),
     });
-    assertEquals(createRes.status, 200);
-
-    // Get the newly created household from the database to grab the ID
-    const newHouse = await db("household").where({ household_name: createName }).first();
-
-    // 2. User checks the dropdown to ensure the new household is there
-    const dropdownRes = await homepageApp.request("/leave-dropdown", {
-      headers: { Cookie: await makeJwtCookie(isolatedUserId) }
-    });
-    const dropdownHtml = await dropdownRes.text();
-    assertStringIncludes(dropdownHtml, `value="${newHouse.household_id}"`);
-
-    // 3. User leaves the new household (it gets deleted as he is the only manager)
-    const leaveForm = new FormData();
-    leaveForm.append("householdID", newHouse.household_id.toString());
-    const leaveRes = await homepageApp.request("/leave-household", {
-      method: "POST",
-      headers: { Cookie: await makeJwtCookie(isolatedUserId) },
-      body: leaveForm
-    });
-    assertStringIncludes(await leaveRes.text(), "Household successfully left with no users, deleting household.");
-
-    // 4. Verify no longer in dropdown
-    const finalDropdownRes = await homepageApp.request("/leave-dropdown", {
-      headers: { Cookie: await makeJwtCookie(isolatedUserId) }
-    });
-    assertStringIncludes(await finalDropdownRes.text(), "Not part of any households");
+    assertEquals(
+      await db("user_vault_access").where({ user_id: carol.userId }),
+      [],
+    );
   });
 
-  // Integration test for join-household, leave-dropdown, leave-household route
-  await t.step("Integration: join -> verify drop-down -> leave", async () => {
-    // We create a fresh user so they have 0 households
-    const isolatedUserId = await createTestUser(`CharlieIsolated2${Date.now()}`);
-    
-    // We create a temp house for this test so we don't assume state across tests too much
-    const tempId = await createTestUser(`Temp${uniqueSuffix}`);
-    let code = 333333 + Math.floor(Math.random() * 1000);
-    const tempHouseId = await createTestHousehold(`TempHouse${uniqueSuffix}`, code);
-    await db("household_membership").insert({ user_id: tempId, household_id: tempHouseId, role: "Manager" });
-
-    // Ensure we fetch the true join_code inserted
-    const houseData = await db("household").where({ household_id: tempHouseId }).first();
-    code = houseData.join_code;
-
-    // 1. User joins Temp House
-    const joinForm = new FormData();
-    joinForm.append("householdCode", code.toString());
-    const joinRes = await homepageApp.request("/join-household", {
-      method: "POST",
-      headers: { Cookie: await makeJwtCookie(isolatedUserId) },
-      body: joinForm
-    });
-    assertStringIncludes(await joinRes.text(), `successfully joined household: TempHouse${uniqueSuffix}`);
-
-    // 2. User checks the dropdown to see TempHouse there
-    const dropdownRes = await homepageApp.request("/leave-dropdown", {
-      headers: { Cookie: await makeJwtCookie(isolatedUserId) }
-    });
-    assertStringIncludes(await dropdownRes.text(), `value="${tempHouseId}"`);
-
-    // 3. User leaves TempHouse
-    const leaveForm = new FormData();
-    leaveForm.append("householdID", tempHouseId.toString());
-    const leaveRes = await homepageApp.request("/leave-household", {
-      method: "POST",
-      headers: { Cookie: await makeJwtCookie(isolatedUserId) },
-      body: leaveForm
-    });
-    assertStringIncludes(await leaveRes.text(), "Household successfully left.");
-
-    // 4. Verify TempHouse dropped from dropdown
-    const finalDropdownRes = await homepageApp.request("/leave-dropdown", {
-      headers: { Cookie: await makeJwtCookie(isolatedUserId) }
-    });
-    assertStringIncludes(await finalDropdownRes.text(), "Not part of any households");
+  await t.step("repeated wrong passwords stop confirmations", async () => {
+    for (let i = 0; i < 2; i++) {
+      assertEquals((await unlock(alice, netflix, "wrong")).status, 422);
+    }
+    assertEquals((await unlock(alice, netflix, "wrong")).status, 429);
+    assertEquals((await unlock(alice, netflix)).status, 429);
+    await db("session_login_nonce").del(); // stands in for logging in again
   });
-  
-  // Integration test for create-household, manager-households route
-  await t.step("Integration: create -> verify manager list", async () => {
-    // Charlie creates a household
-    const createName = `AnotherCharlieHouse${uniqueSuffix}`;
-    const createForm = new FormData();
-    createForm.append("householdName", createName);
-    await homepageApp.request("/create-household", {
-      method: "POST",
-      headers: { Cookie: await makeJwtCookie(outsiderId) },
-      body: createForm
-    });
 
-    // Verify it appears in manager households
-    const managerRes = await homepageApp.request("/manager-households", {
-      headers: { Cookie: await makeJwtCookie(outsiderId) }
+  await t.step("a new password keeps stored passwords readable", async () => {
+    const page = await alice.client.get("/password");
+    const changed = await alice.client.post("/api/account/password", {
+      current: PASSWORD,
+      next: "another passphrase",
+      confirm: "another passphrase",
+      nonce: nonceIn(page.text),
     });
-    const managerHtml = await managerRes.text();
-    assertStringIncludes(managerHtml, createName);
+    assertStringIncludes(changed.text, "Your password has been changed.");
+    assertEquals((await unlock(alice, netflix, PASSWORD)).status, 422);
+    await db("session_login_nonce").del();
+    assertStringIncludes(
+      (await unlock(alice, netflix, "another passphrase")).text,
+      "hunter2",
+    );
   });
-  
-  // Integration test for join-household, member-households route
-  await t.step("Integration: join -> verify member list", async () => {
-    // Bob joins Alice House (which he isn't in yet)
-    
-    // We need the ACTUAL code AliceHouse got
-    const aliceHouseData = await db("household").where({ household_id: singleHouseId }).first();
-    const actualAliceCode = aliceHouseData.join_code;
 
-    const joinForm = new FormData();
-    joinForm.append("householdCode", actualAliceCode.toString());
-    await homepageApp.request("/join-household", {
-      method: "POST",
-      headers: { Cookie: await makeJwtCookie(memberId) },
-      body: joinForm
-    });
-
-    // Check Bob's member households
-    const memberRes = await homepageApp.request("/member-households", {
-      headers: { Cookie: await makeJwtCookie(memberId) }
-    });
-    const memberHtml = await memberRes.text();
-    assertStringIncludes(memberHtml, houseA);
+  await t.step("delete household", async () => {
+    const accesses = (await db("password_access_log")).length;
+    const result = await alice.client.request(
+      "DELETE",
+      `/api/household/${home}`,
+    );
+    assertEquals(result.redirect, "/homepage");
+    for (
+      const table of [
+        "household",
+        "household_membership",
+        "shared_account",
+        "user_vault_access",
+        "household_join_request",
+      ] as const
+    ) {
+      assertEquals(await db(table), [], table);
+    }
+    assertEquals((await db("password_access_log")).length, accesses);
   });
-  
 
-  await t.step("cleanup", async () => {
-    await db.destroy();
+  await t.step("leaving as the last member deletes", async () => {
+    await bob.client.post("/api/homepage/create-household", {
+      householdName: "Solo",
+    });
+    const row = await db("household").first();
+    const result = await bob.client.post("/api/homepage/leave-household", {
+      householdID: String(row!.household_id),
+    });
+    assertStringIncludes(result.text, "deleting household");
+    assertStringIncludes(
+      (await bob.client.get("/api/homepage/leave-dropdown")).text,
+      "Not part of any households",
+    );
   });
 });
