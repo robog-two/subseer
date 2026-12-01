@@ -6,28 +6,42 @@ erDiagram
     user ||--o{ household_join_request : "requests"
     password_access_log }o--o{ session : "accessed by"
     password_access_log }o--o{ shared_account : "accessed what"
-    session ||--|{ session_login_nonce : "requests to log in"
+    session ||--o{ session_login_nonce : "requests to log in"
     session ||--o| session_logged_in : "logs in successfully"
     session_logged_in }o--|| user : "logs in as"
     email }o--|| user : "recieves/on behalf of"
     email ||--o| household_join_request : "delivers"
+    email_verify_request }o--|| user : "associates"
+    email ||--o| email_verify_request : "delivers"
+    email ||--o| session_twostep_request : "delivers"
     shared_account ||--o{ user_vault_access : "is encrypted by user's public key"
     user ||--o{ user_vault_access : "decrypts with priv key"
-    user_by_email ||--|| user : "refers to"
+    user_by_email |o--|| user : "refers to"
     user_by_username ||--|| user : "refers to"
+    session }|--||session_states : "currently"
+    session ||--o| session_twostep_request : "verifies with"
 
     subgraph "Security & Logging"
         password_access_log {
-            integer session_id PK,FK
-            integer item_id PK,FK
-            timestamp accessed_at PK
+            integer accessed_id PK
+            integer session_id "no cascade"
+            integer item_id "no cascade"
+            timestamp accessed_at
+        }
+
+        session_states {
+            integer session_state_id PK
+            text friendly_name
+            boolean is_valid %% FALSE for states like LOGIN_NONCE, NEEDS_2FA_EMAIL, LOGGED_OUT_OR_EXPIRED
+                             %% TRUE for state LOGGED_IN
         }
 
         session {
             integer session_id PK
-            boolean force_expired
+            integer session_state_id FK
+            text ip_address %% for both v4 and v6
             timestamp expires_at
-            integer ip_address
+            text user_agent
         }
 
         %% This is for sessions that have not been logged in.
@@ -42,20 +56,21 @@ erDiagram
         session_login_nonce {
             integer session_id FK
             integer login_form_nonce PK
-            timestamp expires_at
             boolean used
         }
 
         %% This would verify the session token, when hashed, matches
         %% session_token_hash to authenticate additional requests
         %% It also should be used to check that the IP sending the
-        %% request matches, and invalidate the session otherwise
-        %% by altering session[force_expired] to true.
-        %% This table also functions as a log of all successful logins.
+        %% request matches, otherwise require an email with NEEDS_2FA_EMAIL
+        %% before creating a session_logged_in row.
+        %% This table also functions as a log of all successful logins,
+        %% therefore rows should never be deleted, only expired by changing
+        %% the related row in session.
         session_logged_in {
             integer session_id PK, FK
             integer user_id FK
-            integer session_token_hash
+            binary session_token_hash
             timestamp logged_in_at
         }
     end
@@ -96,10 +111,27 @@ erDiagram
         }
 
         household_join_request {
-            integer user_id PK,FK
-            integer household_id PK,FK
+            integer join_request_id PK
+            integer user_id FK
+            integer household_id FK
             timestamp expires_at
-            integer email_id FK
+            integer email_id FK,UK
+        }
+
+        session_twostep_request {
+            integer twostep_request_id PK
+            binary approval_code_hash
+            integer session_id FK
+            timestamp expires_at
+            integer email_id FK,UK
+        }
+
+        email_verify_request {
+            integer verify_request_id PK
+            integer user_id FK
+            text email_address
+            timestamp expires_at
+            integer email_id FK,UK
         }
 
         email {
@@ -114,7 +146,7 @@ erDiagram
         }
 
         user_by_email {
-            text email PK
+            text email_address PK
             integer user_id FK,UK
         }
 
