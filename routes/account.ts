@@ -271,7 +271,7 @@ export const loginForm = (nonce: number, message?: string) =>
 export const signupForm = (
   nonce: number,
   message?: string,
-  values: { username?: string; email?: string } = {},
+  values: { username?: string } = {},
 ) =>
   html`
     <form class="login-form" hx-put="/api/account/signup" hx-swap="outerHTML">
@@ -280,9 +280,6 @@ export const signupForm = (
       <input type="text" id="username" name="username" minlength="3"
         maxlength="128" autocomplete="username" value="${values.username ?? ""}"
         required>
-      <label for="email">Email</label>
-      <input type="email" id="email" name="email" maxlength="254"
-        autocomplete="email" value="${values.email ?? ""}" required>
       <label for="password">Password</label>
       <input type="password" id="password" name="password" minlength="8"
         maxlength="512" autocomplete="new-password" required>
@@ -316,13 +313,12 @@ app.get("/signup", async (c) => {
 
 app.put(
   "/signup",
-  formFields("username", "email", "password", "nonce"),
+  formFields("username", "password", "nonce"),
   async (c) => {
-    const { username, password, nonce, ...rest } = c.req.valid("form");
-    const email = normalizeEmail(rest.email);
+    const { username, password, nonce } = c.req.valid("form");
     const retry = async (message: string) =>
       c.html(
-        signupForm(await loginFormNonce(c), message, { username, email }),
+        signupForm(await loginFormNonce(c), message, { username }),
         422,
       );
 
@@ -339,26 +335,13 @@ app.put(
     if (password.length < 8 || password.length > 512) {
       return retry(copy.passwordRules);
     }
-    if (!isEmailAddress(email)) {
-      return retry(
-        copy.retypeEmail,
-      );
-    }
-
     const secrets = await generateAccountSecrets(password);
-    let emailId: number | undefined;
     try {
-      emailId = await db.transaction(async (trx) => {
+      // The email address is asked for at /verify-email, after first login
+      await db.transaction(async (trx) => {
         const [{ user_id }] = await trx("user").insert(secrets)
           .returning("user_id");
         await trx("user_by_username").insert({ username, user_id });
-        try {
-          return await createVerifyRequest(trx, user_id, email);
-        } catch (e) {
-          // The account still works; a code can be requested after login
-          if (e instanceof RateLimited) return undefined;
-          throw e;
-        }
       });
     } catch (e) {
       console.log(e);
@@ -366,12 +349,11 @@ app.put(
         copy.usernameRules,
       );
     }
-    if (emailId !== undefined) await sendNow(emailId);
 
     return c.html(html`
       <p>
         Signup success! Next, you'll need to <a href="/login">login</a> with
-        those same credentials.
+        those same credentials, then add an email address to your account.
       </p>
     `);
   },

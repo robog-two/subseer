@@ -102,11 +102,10 @@ export class Client {
     return nonceIn((await this.get(path)).text);
   }
 
-  async signup(username: string, password = PASSWORD, email?: string) {
+  async signup(username: string, password = PASSWORD) {
     return await this.request("PUT", "/api/account/signup", {
       username,
       password,
-      email: email ?? `${username}@example.test`,
       nonce: await this.nonce("/api/account/signup"),
     });
   }
@@ -137,6 +136,7 @@ export async function newUser(
   const address = `${username}@example.test`;
   await client.signup(username);
   await client.login(username);
+  await client.post("/api/verify-email/start", { email: address });
   const result = await client.post("/api/verify-email/confirm", {
     code: mail.codeFor(address),
   });

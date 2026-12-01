@@ -142,28 +142,28 @@ for (const [name, session, request, expected] of cases) {
 databaseTest("authentication", async (t) => {
   const mail = captureMail();
 
-  await t.step("signup does not create a verified address", async () => {
+  await t.step("signup asks for no email address", async () => {
     const client = new Client();
+    const form = await client.get("/api/account/signup");
+    assert(!form.text.includes('name="email"'));
     const result = await client.signup("alice");
     assertStringIncludes(result.text, "Signup success");
     assertEquals(await db("user_by_email").select("*"), []);
-    assertEquals((await db("email_verify_request").select("*")).length, 1);
-    // Codes are blanked once sent
-    assertEquals((await db("email").first())!.message_content, "");
+    assertEquals(await db("email_verify_request").select("*"), []);
+    assertEquals(await db("email").select("*"), []);
   });
 
   await t.step("signup validation", async () => {
     for (
-      const [username, password, email] of [
-        ["al", PASSWORD, "a@example.test"],
-        ["a@b.test", PASSWORD, "a@example.test"],
-        ["x".repeat(129), PASSWORD, "a@example.test"],
-        ["shortpass", "short", "a@example.test"],
-        ["bademail", PASSWORD, "nope"],
-        ["alice", PASSWORD, "other@example.test"],
+      const [username, password] of [
+        ["al", PASSWORD],
+        ["a@b.test", PASSWORD],
+        ["x".repeat(129), PASSWORD],
+        ["shortpass", "short"],
+        ["alice", PASSWORD],
       ]
     ) {
-      const result = await new Client().signup(username, password, email);
+      const result = await new Client().signup(username, password);
       assertEquals(result.status, 422, username);
     }
     // Long passwords used to be rejected by a check meant for usernames
@@ -197,6 +197,16 @@ databaseTest("authentication", async (t) => {
   await t.step("the code page is its own page, named in the URL", async () => {
     const plain = (path: string) =>
       alice.request("GET", path, undefined, { "HX-Request": "" });
+    // With no address yet, the page asks for one
+    const ask = await plain("/verify-email");
+    assertEquals(ask.status, 200);
+    assertStringIncludes(ask.text, 'name="email"');
+    await alice.post("/api/verify-email/start", {
+      email: "alice@example.test",
+    });
+    // Codes are blanked once sent
+    assertEquals((await db("email").first())!.message_content, "");
+
     // A pending code goes to the code page, showing where it was sent
     const toCode = await plain("/verify-email");
     assertEquals(toCode.status, 302);
@@ -269,8 +279,9 @@ databaseTest("authentication", async (t) => {
   await t.step("expired codes and taken addresses", async () => {
     await expireRequests();
     const eve = new Client();
-    await eve.signup("eve", PASSWORD, "eve@example.test");
+    await eve.signup("eve");
     await eve.login("eve");
+    await eve.post("/api/verify-email/start", { email: "eve@example.test" });
     const code = mail.codeFor("eve@example.test");
     await expireRequests();
     const expired = await eve.post("/api/verify-email/confirm", { code });
@@ -294,7 +305,8 @@ databaseTest("authentication", async (t) => {
       frank.post("/api/verify-email/start", { email: "frank@example.test" });
     assertEquals((await start()).status, 200);
     assertEquals((await start()).status, 200);
-    const limited = await start(); // signup sent the first of three
+    assertEquals((await start()).status, 200);
+    const limited = await start(); // three codes at most
     assertEquals(limited.status, 429);
     assert(Number(limited.headers.get("Retry-After")) > 0);
     await expireRequests();
