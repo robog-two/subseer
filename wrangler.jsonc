@@ -9,6 +9,13 @@
 	"observability": {
 		"enabled": true
 	},
+	// Runs on every `wrangler deploy`, including Workers Builds' fixed deploy
+	// command, so the D1 tables are always up to date before the code that
+	// needs them goes live. Skipped by `wrangler dev`, and when
+	// SKIP_D1_MIGRATIONS is set (dry runs, and deploy:cf which migrates first).
+	"build": {
+		"command": "[ \"$WRANGLER_COMMAND\" != deploy ] || [ -n \"$SKIP_D1_MIGRATIONS\" ] || npx wrangler d1 migrations apply DB --remote"
+	},
 	// Not secret. SESSION_SECRET is, and is set with `wrangler secret put`.
 	"vars": {
 		// Used for links in emails. Change it to your workers.dev or custom domain.
@@ -38,7 +45,7 @@
 		{
 			"binding": "DB",
 			"database_name": "subseer",
-			"database_id": "c5e12cae-5da6-48e3-9d03-a120249965aa",
+			"database_id": "569452eb-c535-4932-853b-fe9cbf41a63b",
 			"migrations_dir": "database/d1"
 		}
 	],

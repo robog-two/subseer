@@ -3,7 +3,7 @@
   "private": true,
   "description": "Dependencies for the Cloudflare Workers build. Deno reads these too.",
   "scripts": {
-    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy"
+    "deploy": "wrangler deploy"
   },
   "dependencies": {
     "@aws-sdk/client-sesv2": "3.1181.0",

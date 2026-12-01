@@ -11,10 +11,10 @@
     "check": "deno fmt '**/*.ts' && IS_TEST=1 deno test --allow-sys --allow-ffi --allow-net --allow-env --allow-read=. tests/*_test.ts",
     "test:pg": "IS_TEST=0 DATABASE_URL=postgresql://subseer:subseer@localhost:5432/subseer_test deno test --allow-sys --allow-ffi --allow-net --allow-env --allow-read=. tests/*_test.ts",
     "cf:dev": "deno run -A npm:wrangler dev",
-    "cf:check": "deno run -A npm:wrangler deploy --dry-run --outdir .wrangler/dry-run",
+    "cf:check": "SKIP_D1_MIGRATIONS=1 deno run -A npm:wrangler deploy --dry-run --outdir .wrangler/dry-run",
     "d1:migrate": "deno run -A npm:wrangler d1 migrations apply DB --remote",
     "d1:migrate:local": "deno run -A npm:wrangler d1 migrations apply DB --local",
-    "deploy:cf": "deno task d1:migrate && deno run -A npm:wrangler deploy"
+    "deploy:cf": "deno task d1:migrate && SKIP_D1_MIGRATIONS=1 deno run -A npm:wrangler deploy"
   },
   "deploy": {
     "org": "comp345spr26team1",
