@@ -124,7 +124,7 @@ main {
 }
 
 #responseCreate,
-#responseJoin,
+#responseInvite,
 #responseLeave,
 #responseManager,
 #responseMember {
@@ -207,7 +207,7 @@ main {
     margin-top: 8px;
 }
 
-.copy-password-btn {
+.unlock-password-btn {
     width: 74px;
 }
 
@@ -337,4 +337,24 @@ main {
 button a {
     color: black;
     text-decoration: none;
+}
+
+.data-table {
+    width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.data-table th,
+.data-table td {
+    text-align: left;
+    vertical-align: top;
+}
+
+.member-actions,
+.invite-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 4px;
 }

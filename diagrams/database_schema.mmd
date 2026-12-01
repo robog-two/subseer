@@ -1,55 +1,166 @@
 erDiagram
     household ||--o{ household_membership : "has members"
-    user_account ||--o{ household_membership : "holds one or more"
-    household ||--o{ shared_vault_password : "contains"
-    shared_vault_password ||--o{ user_vault_access : "is encrypted by user's public key"
-    user_account ||--o{ user_vault_access : "decrypts with priv key"
+    user ||--o{ household_membership : "holds"
+    household ||--o{ shared_account : "contains"
+    household ||--o{ household_join_request : "to join"
+    user ||--o{ household_join_request : "requests"
+    password_access_log }o--o{ session : "accessed by"
+    password_access_log }o--o{ shared_account : "accessed what"
+    session ||--o{ session_login_nonce : "requests to log in"
+    session ||--o| session_logged_in : "logs in successfully"
+    session_logged_in }o--|| user : "logs in as"
+    email }o--|| user : "recieves/on behalf of"
+    email ||--o| household_join_request : "delivers"
+    email_verify_request }o--|| user : "associates"
+    email ||--o| email_verify_request : "delivers"
+    email ||--o| session_twostep_request : "delivers"
+    shared_account ||--o{ user_vault_access : "is encrypted by user's public key"
+    user ||--o{ user_vault_access : "decrypts with priv key"
+    user_by_email |o--|| user : "refers to"
+    user_by_username ||--|| user : "refers to"
+    session }|--||session_states : "currently"
+    session ||--o| session_twostep_request : "verifies with"
 
-    household {
-        integer household_id PK
-        string household_name
-        timestamp created_at
-        timestamp updated_at
-        integer join_code
-    }
+    subgraph "Security & Logging"
+        password_access_log {
+            integer accessed_id PK
+            integer session_id "no cascade"
+            integer item_id "no cascade"
+            timestamp accessed_at
+        }
 
-    user_account {
-        integer user_id PK
-        string username UK
-        binary public_key
-        timestamp created_at
-        timestamp updated_at
-        binary password_salt
-        binary encrypted_private_key
-    }
-    %% User's secret key is generated from password
+        session_states {
+            integer session_state_id PK
+            text friendly_name
+            boolean is_valid %% FALSE for states like LOGIN_NONCE, NEEDS_2FA_EMAIL, LOGGED_OUT_OR_EXPIRED
+                             %% TRUE for state LOGGED_IN
+        }
 
-    household_membership {
-        integer user_id PK,FK
-        integer household_id PK,FK
-        string role
-        timestamp created_at
-        timestamp updated_at
-    }
+        session {
+            integer session_id PK
+            integer session_state_id FK
+            text ip_address %% for both v4 and v6
+            timestamp expires_at
+            text user_agent
+        }
 
-    shared_vault_password {
-        integer item_id PK
-        integer group_id FK
-        string service_name
-        string service_username
-        timestamp created_at
-        timestamp updated_at
-    }
+        %% This is for sessions that have not been logged in.
+        %% For each request, a nonce is sent to the client.
+        %% They then have a limited time to submit the username
+        %% and password for their account, and the nonce may only
+        %% be used once to prevent replaying that same request.
+        %% If the password is not correct, used will be set to true
+        %% and a new nonce will be created, hence the many-to-one
+        %% relation with sessions. All sessions begin when the first
+        %% nonce is generated, but may have several nonces.
+        session_login_nonce {
+            integer session_id FK
+            integer login_form_nonce PK
+            boolean used
+        }
 
-    user_vault_access {
-        integer user_id PK,FK
-        integer item_id PK,FK
-        binary encrypted_service_password
-        timestamp created_at
-        timestamp updated_at
-    }
+        %% This would verify the session token, when hashed, matches
+        %% session_token_hash to authenticate additional requests
+        %% It also should be used to check that the IP sending the
+        %% request matches, otherwise require an email with NEEDS_2FA_EMAIL
+        %% before creating a session_logged_in row.
+        %% This table also functions as a log of all successful logins,
+        %% therefore rows should never be deleted, only expired by changing
+        %% the related row in session.
+        session_logged_in {
+            integer session_id PK, FK
+            integer user_id FK
+            binary session_token_hash
+            timestamp logged_in_at
+        }
+    end
 
-    may_login_nonce {
-        integer nonce PK
-        timestamp expires_at
-    }
+    subgraph "Password Data"
+        shared_account {
+            integer item_id PK
+            integer household_id FK
+            text service_name
+            text service_username
+            timestamp created_at
+            timestamp updated_at
+        }
+
+        user_vault_access {
+            integer user_id PK,FK
+            integer item_id PK,FK
+            binary encrypted_service_password
+            timestamp created_at
+            timestamp updated_at
+        }
+    end
+
+    subgraph "User Management"
+        household {
+            integer household_id PK
+            text household_name
+            timestamp created_at
+            timestamp updated_at
+        }
+
+        household_membership {
+            integer user_id PK,FK
+            integer household_id PK,FK
+            text role
+            timestamp created_at
+            timestamp updated_at
+        }
+
+        household_join_request {
+            integer join_request_id PK
+            integer user_id FK
+            integer household_id FK
+            timestamp expires_at
+            integer email_id FK,UK
+        }
+
+        session_twostep_request {
+            integer twostep_request_id PK
+            binary approval_code_hash
+            integer session_id FK
+            timestamp expires_at
+            integer email_id FK,UK
+        }
+
+        email_verify_request {
+            integer verify_request_id PK
+            integer user_id FK
+            text email_address
+            timestamp expires_at
+            integer email_id FK,UK
+        }
+
+        email {
+            integer email_id PK
+            text message_content
+            integer,NULL sender_user_id FK
+            integer recipient_user_id FK
+            %% Emails are generated in the database first,
+            %% then they are sent out in periodic sweeps
+            %% because email handling is difficult
+            timestamp,NULL sent_at
+        }
+
+        user_by_email {
+            text email_address PK
+            integer user_id FK,UK
+        }
+
+        user_by_username {
+            text username PK
+            integer user_id FK,UK
+        }
+
+        user {
+            integer user_id PK
+            binary public_key
+            timestamp created_at
+            timestamp updated_at
+            binary password_salt
+            binary encrypted_private_key
+        }
+    end
