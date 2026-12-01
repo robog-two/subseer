@@ -1,5 +1,5 @@
-import { Hono } from "@hono/hono";
-import { html } from "@hono/hono/html";
+import { Hono } from "hono";
+import { html } from "hono/html";
 import type { Knex } from "knex";
 import {
   constantTimeEqual,
@@ -477,8 +477,8 @@ app.get("/details", ...requireUser, async (c) => {
                 <td>${entry.ipAddress}</td>
                 <td>${entry.userAgent}</td>
                 <td>
-                  ${entry.sessionId === sessionId ? "This one" : ""}
-                  ${entry.active ? "" : "Ended"}
+                  ${entry.sessionId === sessionId ? "Current Session" : ""}
+                  ${entry.active ? "" : "Inactive"}
                   <button type="button"
                     hx-post="/api/account/sessions/${entry.sessionId}/revoke"
                     hx-target="#account-details"

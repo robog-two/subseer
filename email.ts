@@ -1,15 +1,21 @@
-import { SendEmailCommand, SESv2Client } from "@aws-sdk/client-sesv2";
-import { db, isPostgres, isTest } from "./database/knex.ts";
+import { getBinding, getEnv, isTest, isWorkers } from "./crosscompat.ts";
+import { db, isPostgres } from "./database/knex.ts";
 
-/** "console" prints mail instead of sending it. Always used for IS_TEST=1. */
-const emailTransportName = isTest
-  ? "console"
-  : Deno.env.get("EMAIL_TRANSPORT") || "ses";
-const emailFrom = Deno.env.get("EMAIL_FROM") || undefined;
+/**
+ * Chosen by EMAIL_TRANSPORT when set: "ses", "cloudflare" or "console" (which
+ * prints mail instead of sending it, and is always used for IS_TEST=1).
+ * Otherwise SES is used if AWS_ACCESS_KEY_ID is set, then the Cloudflare Email
+ * Service binding on Workers. Anywhere else SES is assumed, and fails at
+ * startup if it is not configured.
+ */
+const emailTransportName = () =>
+  isTest ? "console" : getEnv("EMAIL_TRANSPORT") ||
+    (getEnv("AWS_ACCESS_KEY_ID") ? "ses" : isWorkers ? "cloudflare" : "ses");
+const emailFrom = () => getEnv("EMAIL_FROM") || undefined;
 
 /** Used for links in messages. */
-export const appBaseUrl = Deno.env.get("APP_BASE_URL") ||
-  "http://localhost:8000";
+export const appBaseUrl = () =>
+  getEnv("APP_BASE_URL") || "http://localhost:8000";
 
 export type Message = {
   to: string;
@@ -20,7 +26,6 @@ export type Message = {
 export interface EmailTransport {
   send(message: Message): Promise<void>;
 }
-
 
 /**
  * What is stored in `email.message_content`. The template may use **bold**,
@@ -138,20 +143,36 @@ ${SIGNATURE}`,
 If you have any further questions, don't hesitate to reach out.
 
 ${SIGNATURE}`,
-    values: { ...v, appBaseUrl },
+    values: { ...v, appBaseUrl: appBaseUrl() },
   }),
 };
 const BATCH_SIZE = 25;
 
-/** Amazon SES. Credentials and region are read from the AWS_* variables. */
+/** Amazon SES. Credentials and region are read from the AWS_* variables, or else the SDK's usual sources. */
 function sesTransport(): EmailTransport {
-  if (!emailFrom) throw new Error("EMAIL_FROM must be set to send email");
-  const client = new SESv2Client({});
+  const from = emailFrom();
+  if (!from) throw new Error("EMAIL_FROM must be set to send email");
+  // Loaded on first use, so that other transports do not pay for the SDK
+  const loaded = import("@aws-sdk/client-sesv2").then((ses) => ({
+    ...ses,
+    client: new ses.SESv2Client({
+      region: getEnv("AWS_REGION"),
+      // Without these the SDK looks in process.env, which Workers do not have
+      credentials: getEnv("AWS_ACCESS_KEY_ID")
+        ? {
+          accessKeyId: getEnv("AWS_ACCESS_KEY_ID")!,
+          secretAccessKey: getEnv("AWS_SECRET_ACCESS_KEY") ?? "",
+          sessionToken: getEnv("AWS_SESSION_TOKEN"),
+        }
+        : undefined,
+    }),
+  }));
   return {
     async send({ to, subject, text, html }) {
+      const { client, SendEmailCommand } = await loaded;
       await client.send(
         new SendEmailCommand({
-          FromEmailAddress: emailFrom,
+          FromEmailAddress: from,
           Destination: { ToAddresses: [to] },
           Content: {
             Simple: {
@@ -161,6 +182,24 @@ function sesTransport(): EmailTransport {
           },
         }),
       );
+    },
+  };
+}
+
+/**
+ * Cloudflare Email Service, through a `send_email` binding named EMAIL.
+ * https://developers.cloudflare.com/email-service/get-started/send-emails/
+ */
+function cloudflareTransport(): EmailTransport {
+  const from = emailFrom();
+  if (!from) throw new Error("EMAIL_FROM must be set to send email");
+  const binding = getBinding<
+    { send(message: Record<string, string>): Promise<unknown> }
+  >("EMAIL");
+  if (!binding) throw new Error('The email binding "EMAIL" is not configured');
+  return {
+    async send({ to, subject, text, html }) {
+      await binding.send({ to, from, subject, text, html });
     },
   };
 }
@@ -176,8 +215,11 @@ const consoleTransport: EmailTransport = {
 let transport: EmailTransport | undefined;
 
 export function getTransport(): EmailTransport {
-  transport ??= emailTransportName === "console"
+  const name = emailTransportName();
+  transport ??= name === "console"
     ? consoleTransport
+    : name === "cloudflare"
+    ? cloudflareTransport()
     : sesTransport();
   return transport;
 }

@@ -505,8 +505,10 @@ databaseTest("authentication", async (t) => {
   await t.step("two-step code limit", async () => {
     await expireRequests();
     for (let i = 0; i < 3; i++) {
-      assertEquals((await new Client().login("bob")).redirect,
-      "/two-step?to=bob...%40example.test");
+      assertEquals(
+        (await new Client().login("bob")).redirect,
+        "/two-step?to=bob...%40example.test",
+      );
     }
     assertEquals((await new Client().login("bob")).status, 429);
   });
@@ -532,7 +534,10 @@ databaseTest("authentication", async (t) => {
       "HX-Request": "",
     });
     assertEquals(asked.status, 200);
-    assertStringIncludes(asked.text, "<title>SubSeer - Change Password</title>");
+    assertStringIncludes(
+      asked.text,
+      "<title>SubSeer - Change Password</title>",
+    );
     const away = await new Client().request("GET", "/password", undefined, {
       "HX-Request": "",
     });
@@ -685,9 +690,15 @@ Deno.test("email rendering", () => {
     sender: "[click](https://evil.example)",
     household: "Home",
   })));
-  assert(!invite.html.includes("evil.example\""));
-  assertStringIncludes(invite.html, '<a href="http://localhost:8000/homepage">');
-  assertStringIncludes(invite.text, "Accept invitation.: http://localhost:8000/homepage");
+  assert(!invite.html.includes('evil.example"'));
+  assertStringIncludes(
+    invite.html,
+    '<a href="http://localhost:8000/homepage">',
+  );
+  assertStringIncludes(
+    invite.text,
+    "Accept invitation.: http://localhost:8000/homepage",
+  );
   assertStringIncludes(invite.text, "expire within 3 days");
 
   assertEquals(maskAddress("alice@example.test"), "ali...@example.test");

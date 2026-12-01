@@ -1,11 +1,17 @@
-import { Hono } from "@hono/hono";
-import { csrf } from "@hono/hono/csrf";
-import { serveStatic } from "@hono/hono/deno";
-import { showRoutes } from "@hono/hono/dev";
-import { HTTPException } from "@hono/hono/http-exception";
-import { logger } from "@hono/hono/logger";
-import { secureHeaders } from "@hono/hono/secure-headers";
-import { trimTrailingSlash } from "@hono/hono/trailing-slash";
+import { Hono } from "hono";
+import { csrf } from "hono/csrf";
+import { showRoutes } from "hono/dev";
+import { HTTPException } from "hono/http-exception";
+import { logger } from "hono/logger";
+import { secureHeaders } from "hono/secure-headers";
+import { trimTrailingSlash } from "hono/trailing-slash";
+import {
+  defineJob,
+  isWorkers,
+  serve,
+  startJobs,
+  staticFiles,
+} from "./crosscompat.ts";
 import { sessionSecret } from "./cryptography.ts";
 import { db, runMigrations } from "./database/knex.ts";
 import { getTransport, sendPending } from "./email.ts";
@@ -97,11 +103,9 @@ app.use(addHeadHTML());
 // Static file serving
 app.use(
   "*",
-  serveStatic({
+  staticFiles({
     root: "static/",
-    rewriteRequestPath: (
-      path,
-    ) =>
+    rewrite: (path) =>
       path.includes(".")
         ? path
         : (path == "/" ? "/index.html" : `${path}.html`),
@@ -137,8 +141,17 @@ app.onError((error, c) => {
 
 export default app;
 
-// Only when run directly, so that tests can import the app
-if (import.meta.main) {
+// Scheduled jobs. The schedules must match triggers.crons in wrangler.jsonc.
+defineJob("send-queued-email", "* * * * *", async () => {
+  await sendPending();
+});
+
+// Clean up expired sessions and requests every hour
+defineJob("cleanup-expired", "0 * * * *", cleanup);
+
+// Only when run directly (not on Workers, and not when tests import the app)
+// (workerd reports import.meta.main as true, so it cannot be trusted there)
+if (!isWorkers && import.meta.main) {
   // Fail at startup, not at the first login, if settings are missing
   sessionSecret();
   getTransport();
@@ -146,27 +159,12 @@ if (import.meta.main) {
   // Run db migrations if not already applied
   await runMigrations();
 
-  Deno.cron("send-queued-email", "* * * * *", async () => {
-    try {
-      await sendPending();
-    } catch (error) {
-      console.error("Failed to send queued email:", error);
-    }
-  });
-
-  // Clean up expired sessions and requests every hour
-  Deno.cron("cleanup-expired", "0 * * * *", async () => {
-    try {
-      await cleanup();
-    } catch (error) {
-      console.error("Failed to clean up expired rows:", error);
-    }
-  });
+  startJobs();
 
   showRoutes(app, {
     verbose: true,
   });
 
   // Serve the app!
-  Deno.serve(app.fetch);
+  serve(app.fetch);
 }

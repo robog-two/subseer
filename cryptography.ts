@@ -1,3 +1,4 @@
+import { getEnv, isTest as isTestRun, toBase64 } from "./crosscompat.ts";
 import { db } from "./database/knex.ts";
 
 // Some helper fns from mozilla examples converted to typescript
@@ -266,19 +267,17 @@ export async function loginAs(request: LoginRequest): Promise<LoginResult> {
 
 // One-time codes and signing =====================================
 
-const isTestRun = Deno.env.get("IS_TEST") === "1";
-
 let secret: string | undefined;
 
 /** Key for signed cookies and one-time code HMACs. */
 export function sessionSecret(): string {
   if (secret) return secret;
-  secret = Deno.env.get("SESSION_SECRET") || undefined;
+  secret = getEnv("SESSION_SECRET") || undefined;
   if (!secret) {
     if (!isTestRun) {
       throw new Error("SESSION_SECRET must be set");
     }
-    secret = crypto.getRandomValues(new Uint8Array(32)).toBase64();
+    secret = toBase64(crypto.getRandomValues(new Uint8Array(32)));
   }
   if (!isTestRun && secret.length < 32) {
     throw new Error("SESSION_SECRET must be at least 32 characters");

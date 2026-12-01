@@ -1,0 +1,16 @@
+{
+  "name": "subseer",
+  "private": true,
+  "description": "Dependencies for the Cloudflare Workers build. Deno reads these too.",
+  "scripts": {
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sesv2": "3.1181.0",
+    "hono": "4.13.23",
+    "knex": "3.2.9"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.1"
+  }
+}

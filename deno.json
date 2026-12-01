@@ -1,18 +1,20 @@
 {
   "imports": {
-    "@aws-sdk/client-sesv2": "npm:@aws-sdk/client-sesv2@^3.700.0",
-    "@hono/hono": "jsr:@hono/hono@^4.12.14",
     "@std/assert": "jsr:@std/assert@^1.0.19",
     "@std/testing": "jsr:@std/testing@^1.0.17",
     "@types/pg": "npm:@types/pg@^8.20.0",
-    "knex": "npm:knex@^3.2.9",
     "libsql": "npm:libsql@^0.5.29",
     "pg": "npm:pg@^8.20.0"
   },
   "tasks": {
     "dev": "deno run --unstable-cron --allow-ffi --allow-sys --watch --allow-net --env-file=.env --allow-env --allow-read=. --allow-read=../../node_modules/ main.ts",
     "check": "deno fmt '**/*.ts' && IS_TEST=1 deno test --allow-sys --allow-ffi --allow-net --allow-env --allow-read=. tests/*_test.ts",
-    "test:pg": "IS_TEST=0 DATABASE_URL=postgresql://subseer:subseer@localhost:5432/subseer_test deno test --allow-sys --allow-ffi --allow-net --allow-env --allow-read=. tests/*_test.ts"
+    "test:pg": "IS_TEST=0 DATABASE_URL=postgresql://subseer:subseer@localhost:5432/subseer_test deno test --allow-sys --allow-ffi --allow-net --allow-env --allow-read=. tests/*_test.ts",
+    "cf:dev": "deno run -A npm:wrangler dev",
+    "cf:check": "deno run -A npm:wrangler deploy --dry-run --outdir .wrangler/dry-run",
+    "d1:migrate": "deno run -A npm:wrangler d1 migrations apply DB --remote",
+    "d1:migrate:local": "deno run -A npm:wrangler d1 migrations apply DB --local",
+    "deploy:cf": "deno task d1:migrate && deno run -A npm:wrangler deploy"
   },
   "deploy": {
     "org": "comp345spr26team1",
@@ -25,7 +27,7 @@
   },
   "compilerOptions": {
     "jsx": "precompile",
-    "jsxImportSource": "@hono/hono/jsx"
+    "jsxImportSource": "hono/jsx"
   },
   "nodeModulesDir": "auto",
   "allowScripts": [

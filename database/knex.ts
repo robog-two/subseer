@@ -1,46 +1,30 @@
 import knex from "knex";
 import type { Knex } from "knex";
-import Database from "libsql";
+import { getBinding, getEnv, isTest, isWorkers } from "../crosscompat.ts";
+import { type D1Database, knexConfigForD1 } from "./d1.ts";
 
-// @ts-ignore - internal knex dialect
-const Client_BetterSQLite3 =
-  (await import("knex/lib/dialects/better-sqlite3/index.js")).default;
+export { isTest };
 
-class Client_LibSQL extends Client_BetterSQLite3 {
-  _driver() {
-    return Database;
+export const databaseUrl = (isTest ? undefined : getEnv("DATABASE_URL")) ??
+  "postgresql://subseer:subseer@localhost:5432/subseer";
+
+async function chooseConfig(): Promise<Knex.Config> {
+  if (isWorkers) {
+    // Looked up per query: while Cloudflare validates a deploy, this module
+    // is loaded with no bindings at all, and must not fail then
+    return knexConfigForD1({
+      prepare(sql) {
+        const d1 = getBinding<D1Database>("DB");
+        if (!d1) throw new Error('The D1 binding "DB" is not configured');
+        return d1.prepare(sql);
+      },
+    });
   }
+  // Not a literal, so that bundling for Workers does not try to include them
+  const clients = "./server_clients.ts";
+  const { testConfig, postgresConfig } = await import(clients);
+  return isTest ? testConfig : postgresConfig(databaseUrl);
 }
-
-export const isTest = (() => {
-  try {
-    return Deno.env.get("IS_TEST") === "1";
-  } catch (_) {
-    return false;
-  }
-})();
-
-export const databaseUrl =
-  (isTest ? undefined : Deno.env.get("DATABASE_URL")) ??
-    "postgresql://subseer:subseer@localhost:5432/subseer";
-
-const config: Knex.Config = isTest
-  ? {
-    // deno-lint-ignore no-explicit-any
-    client: Client_LibSQL as any,
-    connection: {
-      filename: ":memory:",
-    },
-    useNullAsDefault: true,
-  }
-  : {
-    client: "pg",
-    connection: databaseUrl,
-    pool: {
-      min: 2,
-      max: 10,
-    },
-  };
 
 export const migrationConfig: Knex.MigratorConfig = {
   directory: "./database/migrations",
@@ -48,12 +32,17 @@ export const migrationConfig: Knex.MigratorConfig = {
   tableName: "knex_migrations",
 };
 
-export const db = knex(config);
+export const db = knex(await chooseConfig());
 
-/** Postgres-only features (row locks, triggers) are skipped on SQLite. */
-export const isPostgres = !isTest;
+/** Postgres-only features (row locks, triggers) are skipped on SQLite and D1. */
+export const isPostgres = !isTest && !isWorkers;
 
+/**
+ * Brings the schema up to date. D1 is migrated from outside with
+ * `wrangler d1 migrations apply` (see database/d1/), not by the app.
+ */
 export async function runMigrations() {
+  if (isWorkers) return;
   await db.migrate.latest(migrationConfig);
 }
 

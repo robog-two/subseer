@@ -1,6 +1,6 @@
-import { Hono } from "@hono/hono";
-import { html } from "@hono/hono/html";
-import { createMiddleware } from "@hono/hono/factory";
+import { Hono } from "hono";
+import { html } from "hono/html";
+import { createMiddleware } from "hono/factory";
 import type { Knex } from "knex";
 import {
   encryptFor,
@@ -575,9 +575,7 @@ export async function membersFragment(householdId: number, viewerId: number) {
           ${members.length > 1 ? "disabled" : ""}>
           Delete household
         </button>
-        ${members.length > 1
-          ? html`<p>${copy.removeOthersFirst}</p>`
-          : ""}
+        ${members.length > 1 ? html`<p>${copy.removeOthersFirst}</p>` : ""}
       `
       : ""}
   `;

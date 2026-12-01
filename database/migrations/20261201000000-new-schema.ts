@@ -1,4 +1,5 @@
 import type { Knex } from "knex";
+import { toBase64 } from "../../crosscompat.ts";
 
 // Users =====================================================================
 
@@ -301,7 +302,7 @@ async function sessionsDown(knex: Knex) {
   });
   await knex("jwt").insert({
     id: 1,
-    token: crypto.getRandomValues(new Uint8Array(512)).toBase64(),
+    token: toBase64(crypto.getRandomValues(new Uint8Array(512))),
   });
 }
 

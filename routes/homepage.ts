@@ -1,5 +1,5 @@
-import { Hono } from "@hono/hono";
-import { html } from "@hono/hono/html";
+import { Hono } from "hono";
+import { html } from "hono/html";
 import { db, type Role } from "../database/knex.ts";
 import {
   type AppEnv,

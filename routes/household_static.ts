@@ -1,8 +1,8 @@
 // Assisted-by: GitHub Copilot:GPT-5.3-Codex [apply_patch] [get_errors]
 // and claude opus 4.7 to fix the mess :)
 
-import { Context, Hono } from "@hono/hono";
-import { html } from "@hono/hono/html";
+import { Context, Hono } from "hono";
+import { html } from "hono/html";
 import { db, type HouseholdRow, toDate } from "../database/knex.ts";
 import { type AppEnv, formatDate, requireUser } from "../middlewares.ts";
 import {

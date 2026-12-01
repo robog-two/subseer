@@ -1,5 +1,6 @@
 /** Sessions, nonces, two-step login, rate limits and their errors. */
 import type { Knex } from "knex";
+import { toBase64 } from "./crosscompat.ts";
 import {
   constantTimeEqual,
   hmac,
@@ -280,8 +281,10 @@ export async function clearNonces(
 }
 
 function newToken(): string {
-  return crypto.getRandomValues(new Uint8Array(32))
-    .toBase64({ alphabet: "base64url", omitPadding: true });
+  return toBase64(crypto.getRandomValues(new Uint8Array(32)), {
+    urlSafe: true,
+    omitPadding: true,
+  });
 }
 
 /**
@@ -424,7 +427,8 @@ async function stepUp(
     if (changed !== 1) return undefined;
 
     try {
-      return (await createTwostepRequest(trx, sessionId, userId, location)).emailId;
+      return (await createTwostepRequest(trx, sessionId, userId, location))
+        .emailId;
     } catch (e) {
       if (e instanceof RateLimited) return undefined;
       throw e;

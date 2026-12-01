@@ -1,5 +1,5 @@
-import { Hono } from "@hono/hono";
-import { html } from "@hono/hono/html";
+import { Hono } from "hono";
+import { html } from "hono/html";
 import {
   encryptFor,
   loginAs,
@@ -15,12 +15,7 @@ import {
   parseId,
   requireUser,
 } from "../middlewares.ts";
-import {
-  AppError,
-  clearNonces,
-  consumeNonce,
-  copy,
-} from "../sessions.ts";
+import { AppError, clearNonces, consumeNonce, copy } from "../sessions.ts";
 import {
   lockHousehold,
   passwordForm,

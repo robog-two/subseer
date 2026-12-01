@@ -1,15 +1,15 @@
-import type { Context } from "@hono/hono";
+import type { Context } from "hono";
 import {
   deleteCookie,
   getCookie,
   getSignedCookie,
   setCookie,
   setSignedCookie,
-} from "@hono/hono/cookie";
-import { getConnInfo } from "@hono/hono/deno";
-import { createMiddleware } from "@hono/hono/factory";
-import { html } from "@hono/hono/html";
-import { validator } from "@hono/hono/validator";
+} from "hono/cookie";
+import { createMiddleware } from "hono/factory";
+import { html } from "hono/html";
+import { validator } from "hono/validator";
+import { getClientIp, readStaticText } from "./crosscompat.ts";
 import { sessionSecret, sha256 } from "./cryptography.ts";
 import { db } from "./database/knex.ts";
 import {
@@ -36,7 +36,9 @@ export const upgradeHTTPS = (exclude?: Array<string>) =>
     }
   });
 
-const headHTMLString = await Deno.readTextFile("static/head.html");
+// Read on first use: Workers cannot fetch files while a module is loading
+let headHTML: Promise<string> | undefined;
+const headHTMLString = () => headHTML ??= readStaticText("head.html");
 
 export const addHeadHTML = () =>
   createMiddleware(async (c, next) => {
@@ -47,7 +49,7 @@ export const addHeadHTML = () =>
       const originalBody = await c.res.text();
       const transformedBody = originalBody.replace(
         "<!-- INSERT_HEAD_HTML -->",
-        headHTMLString,
+        await headHTMLString(),
       );
 
       const response = new Response(transformedBody, c.res);
@@ -77,14 +79,9 @@ const cookieOptions = {
 } as const;
 
 export function getLocation(c: Context): Location {
-  let ipAddress = "unknown";
-  try {
-    ipAddress = getConnInfo(c).remote.address ?? ipAddress;
-  } catch (_) {
-    // There is no connection when a route is called directly
-  }
   return {
-    ipAddress,
+    // Unknown when a route is called directly, without a connection
+    ipAddress: getClientIp(c) ?? "unknown",
     userAgent: (c.req.header("user-agent") ?? "").slice(0, 512),
   };
 }
