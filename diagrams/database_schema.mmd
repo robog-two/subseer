@@ -32,14 +32,16 @@ erDiagram
         session_states {
             integer session_state_id PK
             text friendly_name
-            boolean is_valid %% FALSE for states like LOGIN_NONCE, NEEDS_2FA_EMAIL, LOGGED_OUT_OR_EXPIRED
+            boolean is_valid
+                             %% FALSE for states like LOGIN_NONCE, NEEDS_2FA_EMAIL, LOGGED_OUT_OR_EXPIRED
                              %% TRUE for state LOGGED_IN
         }
 
         session {
             integer session_id PK
             integer session_state_id FK
-            text ip_address %% for both v4 and v6
+            %% for both v4 and v6
+            text ip_address
             timestamp expires_at
             text user_agent
         }
@@ -72,6 +74,14 @@ erDiagram
             integer user_id FK
             binary session_token_hash
             timestamp logged_in_at
+        }
+
+        session_twostep_request {
+            integer twostep_request_id PK
+            binary approval_code_hash
+            integer session_id FK
+            timestamp expires_at
+            integer email_id FK,UK
         }
     end
 
@@ -114,14 +124,6 @@ erDiagram
             integer join_request_id PK
             integer user_id FK
             integer household_id FK
-            timestamp expires_at
-            integer email_id FK,UK
-        }
-
-        session_twostep_request {
-            integer twostep_request_id PK
-            binary approval_code_hash
-            integer session_id FK
             timestamp expires_at
             integer email_id FK,UK
         }
