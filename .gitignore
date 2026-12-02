@@ -1,2 +1,7 @@
 # I Love MacOS .DS_Store
 *.DS_Store
+node_modules/
+.env
+.dev.vars*
+!.dev.vars.example
+.wrangler/

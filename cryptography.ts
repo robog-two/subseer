@@ -1,11 +1,5 @@
-import { Buffer } from "node:buffer";
+import { getEnv, isTest as isTestRun, toBase64 } from "./crosscompat.ts";
 import { db } from "./database/knex.ts";
-import { Context } from "hono";
-import { sign, verify } from "hono/jwt";
-import { getCookie, setCookie } from "hono/cookie";
-import { CookieOptions } from "hono/utils/cookie";
-import { BlankEnv, BlankInput } from "hono/types";
-import { JWTPayload } from "hono/utils/jwt/types";
 
 // Some helper fns from mozilla examples converted to typescript
 export async function getRandomSalt(): Promise<Uint8Array> {
@@ -32,14 +26,16 @@ export async function exportRSAKeyPair(
   };
 }
 
+export const userKeyOpts: RsaHashedKeyGenParams = {
+  name: "RSA-OAEP",
+  modulusLength: 2048, // or 4096
+  publicExponent: new Uint8Array([1, 0, 1]),
+  hash: "SHA-256",
+};
+
 export async function generateRSAKeyPair(): Promise<CryptoKeyPair> {
   return await crypto.subtle.generateKey(
-    {
-      name: "RSA-OAEP",
-      modulusLength: 2048, // or 4096
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: "SHA-256",
-    },
+    userKeyOpts,
     true, // extractable
     ["encrypt", "decrypt"], // key usages
   );
@@ -51,10 +47,7 @@ export async function importPublicKey(
   return await crypto.subtle.importKey(
     "spki",
     publicKeyBuffer, // The exported public key byte array
-    {
-      name: "RSA-OAEP",
-      hash: "SHA-256",
-    },
+    userKeyOpts,
     true, // Whether the key is extractable (i.e., can be exported again)
     ["encrypt"], // Key usages
   );
@@ -75,6 +68,7 @@ export async function importPrivateKey(
   );
 }
 
+//TODO: Real encryption
 export async function getSymmKeyFromPassword(
   password: string,
   salt: BufferSource,
@@ -105,6 +99,7 @@ export async function getSymmKeyFromPassword(
   );
 }
 
+//TODO: Real encryption
 export async function unlockKey(
   password: string,
   passwordSalt: Uint8Array,
@@ -112,28 +107,56 @@ export async function unlockKey(
 ) {
   const derivedKey = await getSymmKeyFromPassword(
     password,
-    Buffer.from(passwordSalt),
+    new Uint8Array(passwordSalt),
   );
 
   return await importPrivateKey( // convert decrypted binary to key object
     await crypto.subtle.decrypt(
       {
         name: "AES-GCM",
-        iv: Buffer.from(passwordSalt.slice(0, 12)),
+        iv: new Uint8Array(passwordSalt.slice(0, 12)),
       },
       derivedKey,
-      Buffer.from(encryptedPrivateKey),
+      new Uint8Array(encryptedPrivateKey),
     ),
   );
 }
 
+/**
+ * Locks an already unlocked private key with a new password. The public key and
+ * everything encrypted to it stay as they are.
+ */
+export async function reencryptPrivateKey(
+  privateKey: CryptoKey,
+  newPassword: string,
+): Promise<{ password_salt: Uint8Array; encrypted_private_key: Uint8Array }> {
+  const salt = await getRandomSalt();
+  const derivedKey = await getSymmKeyFromPassword(
+    newPassword,
+    new Uint8Array(salt),
+  );
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: salt.slice(0, 12) },
+    derivedKey,
+    await crypto.subtle.exportKey("pkcs8", privateKey),
+  );
+  return {
+    password_salt: salt,
+    encrypted_private_key: new Uint8Array(encrypted),
+  };
+}
+
+//TODO: Real encryption
 export async function generateAccountSecrets(password: string): Promise<{
   public_key: Uint8Array;
   password_salt: Uint8Array;
   encrypted_private_key: Uint8Array;
 }> {
   const salt = await getRandomSalt();
-  const derivedKey = await getSymmKeyFromPassword(password, Buffer.from(salt));
+  const derivedKey = await getSymmKeyFromPassword(
+    password,
+    new Uint8Array(salt),
+  );
 
   const keyPair = await generateRSAKeyPair();
   const exportedKeys = await exportRSAKeyPair(keyPair);
@@ -144,7 +167,7 @@ export async function generateAccountSecrets(password: string): Promise<{
       iv: salt.slice(0, 12),
     },
     derivedKey,
-    Buffer.from(exportedKeys.private),
+    new Uint8Array(exportedKeys.private),
   );
 
   return {
@@ -154,56 +177,176 @@ export async function generateAccountSecrets(password: string): Promise<{
   };
 }
 
-export async function getJWTSecret(): Promise<string> {
-  const row = await db.select("token").from("jwt").first();
-  if (row) {
-    return row.token;
-  } else {
-    throw new Error("No JWT key found in database");
-  }
-}
+/**
+ * Will never be null (throws error instead)
+ */
+export type LoginResult = {
+  userId: number;
+  publicKey: CryptoKey;
+  privateKey: CryptoKey;
+};
+
+export type LoginRequest =
+  & { password: string }
+  & (
+    | { userId: number }
+    /** A username or a verified email address */
+    | { identifier: string }
+  );
+
+export const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
 /**
- * Sets a cookie with a signed JWT for the user specified
- * by @param userId
+ * Resolves what was typed into a login or invite form. Only verified addresses
+ * are in user_by_email. Input containing "@" is tried as an address first, then
+ * as one of the older usernames which allowed that character.
  */
-export async function setJWTCookie(userId: number, c: Context): Promise<void> {
-  const payload: JWTPayload = {
-    id: userId,
-    // Token expires in 24hrs
-    exp: Math.floor(Date.now() / 1000) + (60 * 60 * 24),
-    iss: "subseer",
-  };
+export async function findUserId(
+  identifier: string,
+): Promise<number | undefined> {
+  if (identifier.includes("@")) {
+    const byEmail = await db("user_by_email")
+      .where({ email_address: normalizeEmail(identifier) })
+      .first();
+    if (byEmail) return byEmail.user_id;
+  }
 
-  const secret = await getJWTSecret();
-  const token = await sign(payload, secret, "HS512");
-
-  setCookie(c, "jwt", token, {
-    sameSite: "strict",
-    secure: true,
-    maxAge: 60 * 60 * 24, // 1 day
-  });
+  const byName = await db("user_by_username")
+    .where({ username: identifier })
+    .first();
+  return byName?.user_id;
 }
 
-export async function isLoggedIn(
-  c: Context,
-): Promise<{ loggedIn: boolean; userId: number | undefined }> {
-  const jwt = getCookie(c, "jwt");
+// Unknown users are checked against these, so that they cost as much as a
+// wrong password for a real user
+let decoy: ReturnType<typeof generateAccountSecrets> | undefined;
 
-  try {
-    const verifyResult = await verify(jwt ?? "", await getJWTSecret(), {
-      iss: "subseer",
-      alg: "HS512",
-    });
+function decoySecrets() {
+  decoy ??= generateAccountSecrets(crypto.randomUUID());
+  return decoy;
+}
 
-    return {
-      loggedIn: true,
-      userId: verifyResult.id as number,
-    };
-  } catch (_) {
-    return {
-      loggedIn: false,
-      userId: undefined,
-    };
+export class LoginFailed extends Error {
+  constructor() {
+    super("Could not log in with those details");
   }
+}
+
+export async function loginAs(request: LoginRequest): Promise<LoginResult> {
+  try {
+    const userId = "userId" in request
+      ? request.userId
+      : await findUserId(request.identifier);
+    const user = userId === undefined
+      ? undefined
+      : await db("user").where({ user_id: userId }).first();
+    // We should run the below crypto anyways to mitigate timing attacks
+    // If the user is not valid, it should have the same exact behavior
+    const secrets = user ?? await decoySecrets();
+
+    console.log(
+      `user_id=${user?.user_id ?? "unknown"} is trying to be logged in`,
+    );
+
+    const publicKey = await importPublicKey(
+      new Uint8Array(secrets.public_key),
+    );
+    const privateKey = await unlockKey(
+      request.password,
+      secrets.password_salt,
+      secrets.encrypted_private_key,
+    );
+
+    if (!user) throw new Error("Unknown user");
+
+    return { publicKey, privateKey, userId: user.user_id };
+  } catch (_) {
+    throw new LoginFailed();
+  }
+}
+
+// One-time codes and signing =====================================
+
+let secret: string | undefined;
+
+/** Key for signed cookies and one-time code HMACs. */
+export function sessionSecret(): string {
+  if (secret) return secret;
+  secret = getEnv("SESSION_SECRET") || undefined;
+  if (!secret) {
+    if (!isTestRun) {
+      throw new Error("SESSION_SECRET must be set");
+    }
+    secret = toBase64(crypto.getRandomValues(new Uint8Array(32)));
+  }
+  if (!isTestRun && secret.length < 32) {
+    throw new Error("SESSION_SECRET must be at least 32 characters");
+  }
+  return secret;
+}
+
+// Crockford base32: no I, L, O or U, which are easy to misread
+const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export const CODE_LENGTH = 8;
+
+const encoder = new TextEncoder();
+
+/** Five bytes become eight characters (40 bits). */
+function encode(bytes: Uint8Array): string {
+  let bits = 0n;
+  for (const byte of bytes.slice(0, 5)) bits = (bits << 8n) | BigInt(byte);
+  let out = "";
+  for (let i = CODE_LENGTH - 1; i >= 0; i--) {
+    out += ALPHABET[Number((bits >> BigInt(i * 5)) & 31n)];
+  }
+  return out;
+}
+
+export function randomCode(): string {
+  return encode(crypto.getRandomValues(new Uint8Array(5)));
+}
+
+/** Forgives the ways people usually retype a code. */
+export function normalizeCode(input: string): string {
+  return input.toUpperCase().replace(/[\s-]/g, "")
+    .replace(/O/g, "0").replace(/[IL]/g, "1");
+}
+
+export async function hmac(message: string): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(sessionSecret()),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, encoder.encode(message)),
+  );
+}
+
+/** A code which the server can recompute instead of storing. */
+export async function derivedCode(message: string): Promise<string> {
+  return encode(await hmac(message));
+}
+
+export async function sha256(value: string): Promise<Uint8Array> {
+  return new Uint8Array(
+    await crypto.subtle.digest("SHA-256", encoder.encode(value)),
+  );
+}
+
+export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let difference = 0;
+  for (let i = 0; i < a.length; i++) difference |= a[i] ^ b[i];
+  return difference === 0;
+}
+
+/** Encrypts a shared password so that only one user can read it. */
+export async function encryptFor(publicKey: Uint8Array, secret: BufferSource) {
+  const key = await importPublicKey(new Uint8Array(publicKey));
+  return new Uint8Array(
+    await crypto.subtle.encrypt(userKeyOpts, key, secret),
+  );
 }

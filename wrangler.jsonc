@@ -1,0 +1,91 @@
+// Cloudflare Workers configuration. See README.md, "Cloudflare Workers".
+// Reference: https://developers.cloudflare.com/workers/wrangler/configuration/
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "subseer",
+	"main": "worker.ts",
+	// nodejs_compat is on by default from this date (knex needs Node APIs)
+	"compatibility_date": "2026-12-01",
+	"observability": {
+		"enabled": true
+	},
+	// Runs on every `wrangler deploy` and `wrangler preview`, including Workers
+	// Builds' fixed commands, so the D1 tables are up to date before the code
+	// that needs them goes live. Previews migrate their own database. Skipped
+	// by `wrangler dev`, and when SKIP_D1_MIGRATIONS is set (dry runs, and
+	// deploy:cf which migrates first).
+	"build": {
+		"command": "sh scripts/d1-migrate.sh"
+	},
+	// Not secret. SESSION_SECRET is, and is set with `wrangler secret put`.
+	"vars": {
+		// Used for links in emails. Change it to your workers.dev or custom domain.
+		"APP_BASE_URL": "https://subseer.example.workers.dev",
+		// Must be an address on a domain onboarded to Cloudflare Email Service
+		"EMAIL_FROM": "SubSeer <sam@robog.net>",
+		// Leave empty to pick automatically: Amazon SES if the AWS_ACCESS_KEY_ID
+		// secret is set, otherwise the Cloudflare Email Service binding. Or force
+		// "ses", "cloudflare" or "console".
+		"EMAIL_TRANSPORT": ""
+	},
+	"secrets": {
+		"required": [
+			"SESSION_SECRET"
+		]
+	},
+	"assets": {
+		"directory": "./static",
+		"binding": "ASSETS",
+		// Every request goes through the app first, so that pages get its headers
+		// and <head> tags. The app then asks the assets binding for the file.
+		"run_worker_first": true,
+		// The app maps /login to login.html itself
+		"html_handling": "none"
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "subseer",
+			"database_id": "569452eb-c535-4932-853b-fe9cbf41a63b",
+			"migrations_dir": "database/d1"
+		}
+	],
+	"send_email": [
+		{
+			"name": "EMAIL"
+		}
+	],
+	// Must match the schedules passed to defineJob in main.ts. Production only:
+	// Previews are never sent scheduled events.
+	"triggers": {
+		"crons": [
+			"* * * * *",
+			"0 * * * *"
+		]
+	},
+	// Builds of branches other than the production one run `wrangler preview`,
+	// which uses these settings instead of the ones above, never production's
+	// data. Secrets: `wrangler preview base-config secret put SESSION_SECRET`.
+	"previews": {
+		"vars": {
+			// Codes are written to the Worker's logs instead of being emailed
+			"EMAIL_TRANSPORT": "console",
+			"EMAIL_FROM": "SubSeer <sam@robog.net>",
+			// Empty: Preview URLs differ per branch, and links are only logged
+			"APP_BASE_URL": ""
+		},
+		"d1_databases": [
+			{
+				"binding": "DB",
+				"database_name": "subseer-preview",
+				// Must match wrangler.preview-migrations.jsonc
+				"database_id": "e8537141-aa49-481e-a4af-f44dbd129210"
+			}
+		],
+		"send_email": [
+			{
+				"name": "EMAIL"
+			}
+		]
+	}
+}

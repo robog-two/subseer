@@ -13,21 +13,9 @@
       </div>
       <div class="window-body">
         <div id="signup-container">
-          <p hx-get="/api/account/signup" hx-trigger="load" hx-swap="outerHTML">
-            Please enter your details below:
-          </p>
-          <form
-            class="login-form"
-            hx-put="/api/account/signup"
-            hx-swap="outerHTML"
-            hx-target="#signup-container"
-          >
-            <label for="username">Username</label>
-            <input type="text" id="username" name="username" required>
-            <label for="password">Password</label>
-            <input type="password" id="password" name="password" required>
-            <button type="submit">Create Account</button>
-          </form>
+          <div hx-get="/api/account/signup" hx-trigger="load" hx-swap="outerHTML">
+            Requesting to login
+          </div>
           <p>
             Note: Please use a strong password that you can remember (like a
             collection of words or a phrase you know). Your account password is
@@ -35,6 +23,12 @@
             account password is weak, your accounts can be easily compromised by
             an attacker. If you forget your account password, you will need to
             create a new account.
+          </p>
+          <br />
+          <br />
+          <p>
+            If you already have an account, you may <a href="/login"
+            >sign in here</a>.
           </p>
         </div>
       </div>
