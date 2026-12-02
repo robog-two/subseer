@@ -470,7 +470,7 @@ app.get("/details", ...requireUser, async (c) => {
                     Revoke
                   </button>
                     `;
-                  })}
+                  })()}
                 </td>
               </tr>
             `
