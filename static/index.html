@@ -16,9 +16,9 @@
         <h2>The Household Account Manager</h2>
         <p>
           SubSeer is a website that allows users to create and join ‘households’,
-          being able to add and access shared account information. 
-          Users are able to log-in/sign-in to the website to access households. 
-          There are two levels of users in each household: managers and members. 
+          being able to add and access shared account information.
+          Users are able to log-in/sign-in to the website to access households.
+          There are two levels of users in each household: managers and members.
           Managers are able to invite people, promote, demote and remove members,
           rename the household, delete accounts, and delete the household once
           they are its only member. Members are able to add new accounts and view
@@ -36,9 +36,14 @@
           credentials, instead of having to pester others to find them out.
         </p>
         <p>
-          We implemented this using TypeScript and HTML. 
-          For runtime, we used Deno since it supports TypeScript better than Node.js, 
-          has built in security measures, and more tools to aid our process. 
+          We implemented this using TypeScript, Hono, KnexJS for our <s>PostgreSQL</s> Database and HTMX.
+        <s>For runtime, we used Deno since it supports TypeScript better than Node.js,
+          has built in security measures, and more tools to aid our process.</s>
+        </p>
+        <p>
+            The website & database have been migrated to Cloudflare Workers with their D1 SQL Database due to Deno Deploy shutting down.
+        </p>
+        <p>
           License is CC0 1.0 Universal License, due to the use of LLMs to write tests and assist in coding.
         </p>
         <a href="/login">
