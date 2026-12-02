@@ -459,14 +459,18 @@ app.get("/details", ...requireUser, async (c) => {
                 <td>${entry.ipAddress}</td>
                 <td>${entry.userAgent}</td>
                 <td>
-                  ${entry.sessionId === sessionId ? "Current Session" : ""}
-                  ${entry.active ? "" : "Inactive"}
+                  ${(() => {
+                  if (entry.sessionId === sessionId) return "Current Session";
+                  if (!entry.active) return "Inactive";
+                  return html`
                   <button type="button"
                     hx-post="/api/account/sessions/${entry.sessionId}/revoke"
                     hx-target="#account-details"
                     hx-confirm="Revoke session? You will need to login again on that device.">
                     Revoke
                   </button>
+                    `;
+                  })()}
                 </td>
               </tr>
             `
