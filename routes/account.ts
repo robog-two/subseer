@@ -456,10 +456,10 @@ app.get("/details", ...requireUser, async (c) => {
           ${history.map((entry) =>
             html`
               <tr>
-                <td>${formatDate(entry.loggedInAt)}</td>
-                <td>${entry.ipAddress}</td>
-                <td>${entry.userAgent}</td>
-                <td>
+                <td data-label="When">${formatDate(entry.loggedInAt)}</td>
+                <td data-label="IP address">${entry.ipAddress}</td>
+                <td data-label="Browser">${entry.userAgent}</td>
+                <td data-label="Session">
                   ${(() => {
                   if (entry.sessionId === sessionId) return "Current Session";
                   if (!entry.active) return "Inactive";

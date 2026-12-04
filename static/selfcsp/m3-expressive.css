@@ -1159,18 +1159,71 @@ h3.section-title {
     justify-content: flex-start;
   }
 
-  /* Wide tables scroll sideways instead of squashing their columns */
+  /* Tables become a column of cards instead of scrolling sideways */
   .data-table,
   .account-table {
     display: block;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    white-space: nowrap;
+    width: 100%;
+  }
+
+  .data-table thead,
+  .account-table thead {
+    /* Visually hidden; each cell carries its own label */
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .data-table tbody,
+  .account-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .data-table tr,
+  .account-table tr {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 16px;
+    border-radius: var(--md-shape-lg);
+    background: var(--md-surface-container-high);
   }
 
   .data-table td,
   .account-table td {
-    overflow-wrap: normal;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    padding: 0;
+    border: 0;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  .data-table td[data-label]::before,
+  .account-table td[data-label]::before {
+    content: attr(data-label);
+    flex: none;
+    font-weight: 600;
+    color: var(--md-on-surface-variant);
+    text-align: left;
+  }
+
+  .data-table td:last-child,
+  .account-table td:last-child {
+    width: auto;
+    justify-content: flex-end;
+    white-space: normal;
+  }
+
+  .data-table td:empty,
+  .account-table td:empty {
+    display: none;
   }
 
   .password-modal-window .title-bar {

@@ -5,7 +5,10 @@
 <meta name="theme-color" content="#235024" media="(prefers-color-scheme: dark)">
 <meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"(403|404|422|429)","swap":true,"error":true},{"code":"...","swap":false,"error":true}]}'>
 <script src="/selfcsp/htmx.2.0.8.min.js" defer></script>
-<link rel="stylesheet" href="/selfcsp/m3-expressive.css?v=20261202" />
+<!-- Windows 98 theme on larger screens, Material 3 Expressive on small ones -->
+<link rel="stylesheet" href="/selfcsp/98.css" media="(min-width: 760px)" />
+<link rel="stylesheet" href="/selfcsp/style_default.css" media="(min-width: 760px)" />
+<link rel="stylesheet" href="/selfcsp/m3-expressive.css?v=20261202" media="(max-width: 759.98px)" />
 <link rel="icon" type="image/png" href="/selfcsp/favicons/favicon-96x96.png?v=20260417" sizes="96x96" />
 <link rel="icon" type="image/svg+xml" href="/selfcsp/favicons/favicon.svg?v=20260417" />
 <link rel="shortcut icon" href="/selfcsp/favicons/favicon.ico?v=20260417" />
