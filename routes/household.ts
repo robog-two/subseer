@@ -588,9 +588,9 @@ export async function invitesFragment(householdId: number) {
   const row = (invite: (typeof invites)[number]) =>
     html`
       <tr>
-        <td>${invite.invitee}</td>
-        <td>${invite.sentAt ? formatDate(invite.sentAt) : "Email pending"}</td>
-        <td>${formatDate(invite.expiresAt)}</td>
+        <td data-label="Invitee">${invite.invitee}</td>
+        <td data-label="Sent">${invite.sentAt ? formatDate(invite.sentAt) : "Email pending"}</td>
+        <td data-label="Expires">${formatDate(invite.expiresAt)}</td>
         <td>
           ${invite.active
             ? html`

@@ -151,9 +151,9 @@ async function renderManagerSections(householdId: number, name: string) {
               ${history.map((entry) =>
                 html`
                   <tr>
-                    <td>${entry.username}</td>
-                    <td>${entry.serviceName}</td>
-                    <td>${formatDate(entry.accessedAt)}</td>
+                    <td data-label="Who">${entry.username}</td>
+                    <td data-label="Account">${entry.serviceName}</td>
+                    <td data-label="When">${formatDate(entry.accessedAt)}</td>
                   </tr>
                 `
               )}
@@ -183,9 +183,9 @@ function renderAccountsTable(accounts: AccountRow[], isManager: boolean) {
         ${accounts.map((account) =>
           html`
             <tr>
-              <td>${account.service_name}</td>
-              <td>${account.service_username ?? ""}</td>
-              <td class="password-cell">
+              <td data-label="Service">${account.service_name}</td>
+              <td data-label="Email Address">${account.service_username ?? ""}</td>
+              <td class="password-cell" data-label="Password">
                 <button class="unlock-password-btn" type="button"
                   hx-get="/api/keychain/unlock?credentialId=${account.item_id}"
                   hx-target="#modal-container"
