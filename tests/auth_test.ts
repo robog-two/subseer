@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
-import { db, isPostgres, toDate } from "../database/knex.ts";
+import { countRows, db, isPostgres, toDate } from "../database/knex.ts";
 import {
   maskAddress,
   messages,
@@ -618,6 +618,29 @@ databaseTest("authentication", async (t) => {
     await dan.client.get("/api/account/logout");
     assertEquals(await stateOf(id), SessionState.LOGGED_OUT_OR_EXPIRED);
     assertEquals(mail.sent.length, sent);
+  });
+
+  await t.step("login and signup pages send no code", async () => {
+    await expireRequests();
+    const gina = await newUser(mail, "gina");
+    const id = sessionOf(gina.client);
+    const sent = mail.sent.length;
+    const requests = () => countRows(db("session_twostep_request"));
+    const before = await requests();
+
+    // An old session cookie, seen from somewhere new, while logging in again
+    gina.client.ip = newIp();
+    assertEquals((await gina.client.get("/api/account/login")).status, 200);
+    assertEquals((await gina.client.get("/api/account/signup")).status, 200);
+    assertEquals(await stateOf(id), SessionState.LOGGED_IN);
+    assertEquals(await requests(), before);
+    assertEquals(mail.sent.length, sent);
+
+    // Entering the password is what asks for a code, and only one
+    const login = await gina.client.login("gina");
+    assertEquals(login.redirect, "/two-step?to=gin...%40example.test");
+    assertEquals(await requests(), before + 1);
+    assertEquals(mail.sent.length, sent + 1);
   });
 
   await t.step("expired sessions are rejected", async () => {

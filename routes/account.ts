@@ -34,6 +34,7 @@ import {
   notice,
   page,
   parseId,
+  peekVerdict,
   requireSession,
   requireUser,
   sessionVerdict,
@@ -305,7 +306,7 @@ async function spendLoginNonce(
 }
 
 app.get("/signup", async (c) => {
-  if ((await sessionVerdict(c))?.kind === "valid") {
+  if ((await peekVerdict(c))?.kind === "valid") {
     return goTo(c, "/homepage");
   }
   return c.html(signupForm(await loginFormNonce(c)));
@@ -369,7 +370,7 @@ app.get("/login", async (c) => {
     clearLoginCookie(c);
   }
 
-  const verdict = await sessionVerdict(c);
+  const verdict = await peekVerdict(c);
   if (verdict?.kind === "valid") return goTo(c, "/homepage");
   return c.html(loginForm(await loginFormNonce(c)));
 });

@@ -20,7 +20,7 @@
 	// Not secret. SESSION_SECRET is, and is set with `wrangler secret put`.
 	"vars": {
 		// Used for links in emails. Change it to your workers.dev or custom domain.
-		"APP_BASE_URL": "https://subseer.example.workers.dev",
+		"APP_BASE_URL": "https://subseer.robog.net",
 		// Must be an address on a domain onboarded to Cloudflare Email Service
 		"EMAIL_FROM": "SubSeer <sam@robog.net>",
 		// Leave empty to pick automatically: Amazon SES if the AWS_ACCESS_KEY_ID
