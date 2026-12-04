@@ -22,6 +22,7 @@ import {
   loadSessionRecord,
   type Location,
   RateLimited,
+  readVerdict,
   SessionState,
 } from "./sessions.ts";
 
@@ -151,6 +152,18 @@ export function goTo(c: Context, path: string) {
   if (!c.req.header("HX-Request")) return c.redirect(path, 302);
   c.header("HX-Redirect", path);
   return c.html(`<p><a href="${path}">Continue</a></p>`);
+}
+
+/** Like sessionVerdict, but never changes a session or sends a code. */
+export async function peekVerdict(c: Context) {
+  const cookie = readSessionCookie(c);
+  if (!cookie) return undefined;
+  const { verdict } = await readVerdict(
+    cookie.sessionId,
+    cookie.token,
+    getLocation(c),
+  );
+  return { ...verdict, sessionId: cookie.sessionId };
 }
 
 export async function sessionVerdict(c: Context) {

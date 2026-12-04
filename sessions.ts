@@ -439,12 +439,16 @@ async function stepUp(
   return true;
 }
 
-/** Evaluates the presented cookie and applies any resulting state change. */
-export async function checkSession(
+/**
+ * Evaluates the presented cookie and changes nothing. Pages which only ask
+ * "is this person already logged in?" (the login and signup forms) use this,
+ * so that being somewhere new cannot email a code before a password is typed.
+ */
+export async function readVerdict(
   sessionId: number,
   token: string,
   location: Location,
-): Promise<Verdict> {
+): Promise<{ record: SessionRecord | undefined; verdict: Verdict }> {
   const record = await loadSessionRecord(sessionId);
   const verdict = evaluateSession(record, {
     ...location,
@@ -453,6 +457,16 @@ export async function checkSession(
       ? await trustedLocations(record.loggedIn.userId)
       : [],
   }, new Date());
+  return { record, verdict };
+}
+
+/** Evaluates the presented cookie and applies any resulting state change. */
+export async function checkSession(
+  sessionId: number,
+  token: string,
+  location: Location,
+): Promise<Verdict> {
+  const { record, verdict } = await readVerdict(sessionId, token, location);
 
   if (verdict.kind === "invalid" && verdict.reason === "expired") {
     await endSession(sessionId);
